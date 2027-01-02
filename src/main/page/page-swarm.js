@@ -115,6 +115,13 @@
  *     its choices, and on approval main creates or activates that identity
  *     and grants feed access itself, with "always allow" the rule, under
  *     the key's lock once the name answers again.
+ *   - An update or entry of an existing feed signs with the feed's own
+ *     identity: the core describes the write first (`swarm.describe`,
+ *     freedom-core #783), once the site is connected and the vault
+ *     unlocked. A write it refuses (no such feed, a publisher that can't
+ *     sign, another wallet's feed) gets the write's own refusal and no
+ *     prompt; otherwise the prompt names the publisher it gives, and the
+ *     write goes for that owner.
  *   - A feed entry has `publishData`'s size class (freedom-core design
  *     0015's amendment to 0011, F-4): up to 10 MiB of data plus 64 KiB,
  *     over 1 MiB on its ticket (`page:reserve`), and each copy main makes of
@@ -165,7 +172,10 @@
  *     (`swarm.storage`, add mode, showing that description), unless the
  *     site's storage rule answers a re-add of a batch it added before;
  *   - `swarm_signIn` is prompted for (`swarm.storage`, sign-in mode), unless
- *     the site's storage rule answers it; the core builds the message for
+ *     the site's storage rule answers it, once the core has described it
+ *     (`swarm.describe`, freedom-core #783: when its expiry brings its
+ *     refusal, which main reads on its clock before each write and prompt
+ *     after that); the core builds the message for
  *     the page's own origin and the vault signs it with the Bee wallet, and
  *     a signed answer resets the vault's auto-lock timer
  *     (page-swarm-core.js);
@@ -421,6 +431,9 @@ const HISTORY_UNAVAILABLE = Object.freeze({
   data: Object.freeze({ reason: 'unsupported_option', option: 'history' }),
 });
 const INTERNAL_ERROR_CODE = -32603;
+// A storage method's write whose storage grant the writer's read found gone
+// (page-swarm.js `storage`): nothing written, and no page error of main's.
+const STORAGE_GONE = Object.freeze({ reason: 'storage_gone' });
 // The key a keyless document's permission-free reads are rated on.
 const KEYLESS_BUCKET = '';
 
@@ -686,17 +699,6 @@ function sameOwner(a, b) {
 }
 
 /**
- * Whether a fixed feed's signer (`feedPublisher`'s reading) is another
- * wallet's feed (freedom-cored 0.50.0, freedom-core #744, deviation
- * `feed-other-owner`): the key its writes sign with and the owner its record
- * names are both addresses, and differ, in any case. Either missing decides
- * nothing: the core compares only owners it has.
- */
-function ownedElsewhere(signer) {
-  return typeof signer?.owner === 'string' && typeof signer.storedOwner === 'string' && !sameOwner(signer.owner, signer.storedOwner);
-}
-
-/**
  * Whether `err` is the vault's being locked, as the core and its stores say
  * it: `vault_locked` (a rule's grant refused `rule_signer_locked`, with
  * nothing written), or an identity read's or op's own words for it.
@@ -721,111 +723,29 @@ function ruleRefusal(out) {
   return out?.error?.code === 4100 && out.error.data?.reason === 'not_auto_approved';
 }
 
-/**
- * The feed a fixed write names, as the core looks it up
- * (fc-swarm-provider's feed_write.rs): an update's `feedId`, any non-empty
- * string; an entry's `name`, only as `feedName` accepts one. Undefined for
- * input the core refuses before it looks.
- */
-function fixedFeedName(method, params) {
-  if (method === 'swarm_updateFeed') {
-    return typeof params?.feedId === 'string' && params.feedId.length > 0 ? params.feedId : undefined;
-  }
-  return feedName(params?.name);
-}
-
-// A feed entry's largest data, publishData's (fc-swarm-provider's
-// `MAX_DATA_BYTES`, deviation `feed-entry-bound`): past it, `payload_too_large`.
-const FEED_ENTRY_MAX_BYTES = 10 * 1024 * 1024;
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /**
- * Whether the core refuses a fixed write's params before it looks up the
- * feed or signs anything (fc-swarm-provider's feed_write.rs, `update` and
- * `entry`, in their order): no feed it names (`fixedFeedName`); an update
- * whose reference isn't 64 hex digits (`invalid_reference`); an entry with
- * no data, data of no form the core reads (`dataLength`: a string, a
- * `Uint8Array`, an `ArrayBuffer`, a `{ type: 'Buffer', data }`), more than
- * 10 MiB of it (`payload_too_large`), or an index that isn't nullish or a
- * non-negative integer. Main answers no such write itself (no missing feed,
- * no publisher that can't sign, no other wallet's feed): the core's own
- * refusal comes first. Only such a write can go without the owner it would
- * sign as.
+ * A sign-in's description as the core gives it (`swarm.describe`,
+ * freedom-core #783), held to the page's own params: `{ expiry: null }`
+ * only for params with no `expirationTime` (absent or `undefined`, as the
+ * core reads them), else `{ expiry: { ms, refusal } }`, from `ms` on (the
+ * core's reading of the page's expiry, a safe integer of milliseconds) the
+ * request's own refusal (`{ code, message, data? }`). Main reads no date
+ * itself: it only checks that the answer is of that shape for those
+ * params. Undefined for any other answer, which the caller refuses.
  */
-function refusedBeforeLookup(method, params) {
-  if (fixedFeedName(method, params) === undefined) return true;
-  if (method === 'swarm_updateFeed') {
-    return !(typeof params?.reference === 'string' && /^[0-9a-fA-F]{64}$/.test(params.reference));
-  }
-  const size = require('../core/swarm-typed').dataLength(params.data);
-  if (size === null || size > FEED_ENTRY_MAX_BYTES) return true;
-  const { index } = params;
-  return !(index === undefined || index === null || (Number.isInteger(index) && index >= 0));
-}
-
-// A sign-in's expiry, the one check of its params that needs the moment
-// (freedom-core #766: the core's params check reads it on its clock at the
-// check, and a valid expiry can lapse while a prompt is open). Main reads
-// it again right before each grant and rule write, the sign-in's prompt
-// and its last use, as the core reads it: sign_in.rs `expiry_ms`, the RFC
-// 3339 pattern, then the core's `Date.parse` (`stores/history.rs`
-// `date_parse`) for what the pattern takes. Not Node's: the core takes the
-// fraction's first three digits before it tests hour 24
-// (`T24:00:00.0001Z` is the next day's midnight), and runs a day past the
-// month's end into the next month. Every other check of the params is the
-// core's own, asked before any prompt (`checkParams`).
-const SIGN_IN_RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):(\d{2}))$/;
-const SIGN_IN_PAST = Object.freeze({
-  code: -32602,
-  message: 'expirationTime is in the past',
-  data: Object.freeze({ reason: 'invalid_params' }),
-});
-
-const daysFromCivil = (year, month, day) => {
-  const y = month <= 2 ? year - 1 : year;
-  const era = Math.floor(y / 400);
-  const yoe = y - era * 400;
-  const mp = (month + 9) % 12;
-  const doy = Math.floor((153 * mp + 2) / 5) + day - 1;
-  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
-  return era * 146_097 + doe - 719_468;
-};
-
-/** The expiry's time as the core reads it (above), or NaN for none. */
-function signInExpiryMs(text) {
-  const m = typeof text === 'string' ? SIGN_IN_RFC3339.exec(text) : null;
-  if (!m) return NaN;
-  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
-  const millis = m[7] === undefined ? 0 : Number(`${m[7]}00`.slice(0, 3));
-  if (month < 1 || month > 12 || day < 1 || day > 31) return NaN;
-  if (hour > 24 || minute > 59 || second > 59) return NaN;
-  if (hour === 24 && (minute !== 0 || second !== 0 || millis !== 0)) return NaN;
-  let offset = 0;
-  if (m[8] !== 'Z') {
-    const oh = Number(m[10]);
-    const om = Number(m[11]);
-    if (oh > 23 || om > 59) return NaN;
-    offset = (m[9] === '-' ? -1 : 1) * (oh * 3_600_000 + om * 60_000);
-  }
-  const ms =
-    (daysFromCivil(year, month, 1) + day - 1) * 86_400_000 +
-    hour * 3_600_000 +
-    minute * 60_000 +
-    second * 1000 +
-    millis -
-    offset;
-  return Math.abs(ms) <= 8_640_000_000_000_000 ? ms : NaN;
-}
-
-/**
- * A sign-in whose expiry has passed by `now`: the core's refusal of it,
- * else null (any other method, no expiry, or one the core's check already
- * judged unreadable, which never gets this far).
- */
-function signInExpiryRefusal(method, params, now = Date.now()) {
-  if (method !== 'swarm_signIn' || params === null || typeof params !== 'object' || Array.isArray(params)) return null;
-  if (!Object.hasOwn(params, 'expirationTime')) return null;
-  const ms = signInExpiryMs(params.expirationTime);
-  return Number.isFinite(ms) && ms <= now ? { ...SIGN_IN_PAST, data: { ...SIGN_IN_PAST.data } } : null;
+function signInExpiry(value, params) {
+  if (!isPlainObject(value) || !Object.hasOwn(value, 'expiry')) return undefined;
+  const expires = isPlainObject(params) && params.expirationTime !== undefined;
+  const { expiry } = value;
+  if (expiry === null) return expires ? undefined : null;
+  if (!expires || !isPlainObject(expiry) || !Number.isSafeInteger(expiry.ms)) return undefined;
+  const { refusal } = expiry;
+  if (!isPlainObject(refusal) || !Number.isSafeInteger(refusal.code) || typeof refusal.message !== 'string') return undefined;
+  if (!Object.keys(refusal).every((name) => ['code', 'message', 'data'].includes(name))) return undefined;
+  if (Object.hasOwn(refusal, 'data') && !isPlainObject(refusal.data)) return undefined;
+  return { ms: expiry.ms, refusal };
 }
 
 /**
@@ -912,13 +832,14 @@ function defaultDependencies() {
     // The core's check of a request's params before any prompt
     // (page-swarm-core.js, freedom-core #766): its refusal, or null.
     checkParams: (method, params, key, request) => backend().checkParams(method, params, key, request),
+    // The core's description of an update, an entry or a sign-in before its
+    // prompt (page-swarm-core.js, freedom-core #783): `{ result }` or `{
+    // error }`.
+    describeWrite: (method, params, key, request) => backend().describeWrite(method, params, key, request),
     getAutoApprove: (key, type) => permissions().getAutoApprove(key, type),
     // `extra`: a feed or signing rule's `signerActive` (swarm-permissions.js).
     setAutoApprove: (key, type, enabled, page, extra = {}) =>
       permissions().setAutoApprove(key, type, enabled, { ...extra, page }),
-    // The identity a feed's writes sign with, and its owner (freedom-core
-    // #756): a fixed feed's publisher.
-    feedSigningIdentity: (key, name) => feeds().coreOps.getFeedSigningIdentity(key, name),
     lockOrigin: (key, task) => require('../swarm/origin-mutation-lock').withOriginLock(key, task),
     // The check and the decide each take the key's lock themselves: never
     // called inside `lockOrigin`, which would wait on itself.
@@ -981,9 +902,9 @@ function createSwarmDispatchers(deps = {}) {
     grantStorage,
     describeAddBatch,
     checkParams,
+    describeWrite,
     getAutoApprove,
     setAutoApprove,
-    feedSigningIdentity,
     lockOrigin,
     checkManifest,
     decideManifest,
@@ -1066,11 +987,11 @@ function createSwarmDispatchers(deps = {}) {
       if (!context.holdsKey()) return error(NO_ADDRESS);
       // What could have gone stale while the request waited (a sign-in's
       // expiry), read here and again by the writer right before the core's
-      // write, after its own read (`beforeWrite`): its refusal, and nothing
-      // written.
+      // write, after its own read (`beforeWrite`, given the record the
+      // writer read): its refusal, and nothing written.
       let stale = null;
-      const beforeWrite = () => {
-        stale = recheck?.() ?? null;
+      const beforeWrite = (record) => {
+        stale = recheck?.(record) ?? null;
         return stale === null;
       };
       if (!beforeWrite()) return { error: stale };
@@ -1759,13 +1680,11 @@ function createSwarmDispatchers(deps = {}) {
     // The core's check of the params, before the sheet and anything
     // written (`paramsCheckFirst`): no storage grant is needed for it, so an
     // invalid sign-in or add never gets that grant or its rule. What needs
-    // the moment is main's to read again: a sign-in's expiry, right before
-    // each write and the sign-in's prompt, after each wait
-    // (`signInExpiryRefusal`), and an add's description after the storage
-    // grant, before its prompt.
+    // the moment is read again: a sign-in's expiry, right before each write
+    // and the sign-in's prompt, after each wait (`refusedParams`), and an
+    // add's description after the storage grant, before its prompt.
     const checked = await paramsCheckFirst(context, keyless, { approved: STORAGE_PER_CALL.has(method) });
     if (checked.refused) return checked.refused;
-    const refusedParams = () => signInExpiryRefusal(method, params);
     const manifest = await manifestFresh(context, keyless, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
@@ -1774,15 +1693,57 @@ function createSwarmDispatchers(deps = {}) {
     if (!grant.record) return error(NOT_CONNECTED);
     const late = await checkedAfterSheet(context, checked);
     if (late) return late;
+    // The storage grant as the request found it, and the site's grant the
+    // request goes on from.
+    const grantedFirst = grant.record.storage?.grantedAt ?? null;
+    let record = grant.record;
+    // A sign-in's expiry, as the core reads it (freedom-core #783): the
+    // core's description, once the site is connected, before anything is
+    // asked or written; a sign-in main can't have described goes no
+    // further. From the expiry's moment on, on main's clock, its request's
+    // own refusal, with nothing written.
+    let expiry = null;
+    if (method === 'swarm_signIn') {
+      const described = await describeWrite(method, params, key, { context });
+      if (described?.error) return { error: described.error };
+      expiry = signInExpiry(described?.result, params);
+      if (expiry === undefined) return { error: { code: INTERNAL_ERROR_CODE, message: 'Could not read the sign-in' } };
+      if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+      // The site's grant as it is after the description's wait, never the
+      // copy read before it: a site disconnected meanwhile is refused, and
+      // one whose storage grant went is asked for it again.
+      const again = await observeGrant(context, keyless);
+      if (again.refused) return again.refused;
+      if (!again.record) return error(NO_LONGER_CONNECTED);
+      record = again.record;
+    }
+    const refusedParams = () =>
+      expiry && Date.now() >= expiry.ms ? { ...expiry.refusal, ...(expiry.refusal.data ? { data: { ...expiry.refusal.data } } : {}) } : null;
     // Again after the sheet's wait, before the grant's prompt.
     const staleBeforePrompt = refusedParams();
     if (staleBeforePrompt) return { error: staleBeforePrompt };
     const perCall = STORAGE_PER_CALL.has(method);
+    // Whether the grant's prompt is needed: the access the site has now.
     // A grant held before this request is the only one a rule may answer
-    // under, as main's renderer had it: a fresh grant always asks, and the
-    // grant's prompt grants access alone.
-    const heldBefore = Boolean(grant.record.storage?.grantedAt);
-    if (!heldBefore) {
+    // under, as main's renderer had it: that very grant, held when the
+    // request came and still (one given or given again meanwhile is a fresh
+    // grant, which always asks); and the grant's prompt grants access alone.
+    const heldNow = Boolean(record.storage?.grantedAt);
+    const heldBefore = heldNow && grantedFirst !== null && record.storage.grantedAt === grantedFirst;
+    // Right before each write the storage grant stands behind (the rule,
+    // the last use), on the record the writer reads under the site's lock:
+    // a grant revoked meanwhile writes neither (`STORAGE_GONE`), and the
+    // request goes to the core, which refuses it in its own words. The
+    // expiry is read there too, as for every write.
+    let storageGone = false;
+    const recheckStorage = (current) =>
+      refusedParams() ?? (current && !current.storage?.grantedAt ? STORAGE_GONE : null);
+    const storageRefused = (refused) => {
+      if (refused?.error !== STORAGE_GONE) return refused;
+      storageGone = true;
+      return null;
+    };
+    if (!heldNow) {
       const decision = await context.prompt({
         kind: 'swarm.storage',
         view: storageView(method, true),
@@ -1842,11 +1803,13 @@ function createSwarmDispatchers(deps = {}) {
         if (decision.choices.alwaysAllow) {
           let refused;
           try {
-            refused = await writeUnderKey(
-              context,
-              keyless,
-              (page, beforeWrite) => setAutoApprove(key, 'storage', true, page, { beforeWrite }),
-              refusedParams
+            refused = storageRefused(
+              await writeUnderKey(
+                context,
+                keyless,
+                (page, beforeWrite) => setAutoApprove(key, 'storage', true, page, { beforeWrite }),
+                recheckStorage
+              )
             );
           } catch (err) {
             return { error: failure(err, 'Failed to save the storage rule') };
@@ -1857,14 +1820,14 @@ function createSwarmDispatchers(deps = {}) {
     }
     // The site's last use, as the chrome marked it before each call: not
     // for a call whose params went stale meanwhile (a sign-in's expiry),
-    // read again right before the core's write.
+    // read again right before the core's write, nor one whose storage grant
+    // went.
     try {
-      const refused = await writeUnderKey(
-        context,
-        keyless,
-        (page, beforeWrite) => updateLastUsed(key, page, beforeWrite),
-        refusedParams
-      );
+      const refused = storageGone
+        ? null
+        : storageRefused(
+            await writeUnderKey(context, keyless, (page, beforeWrite) => updateLastUsed(key, page, beforeWrite), recheckStorage)
+          );
       if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.
@@ -1935,60 +1898,32 @@ function createSwarmDispatchers(deps = {}) {
   }
 
   /**
-   * A fixed feed's publisher (FIXED_PUBLISHER), as the feed prompt names
-   * it, from the core's own reading of the identity the feed's writes sign
-   * with (`getFeedSigningIdentity`, freedom-core #756; never the stored
-   * owner `swarm_listFeeds` gives, which can name another key):
-   * `{ identityId, owner, storedOwner }`, the identity found in `view`
-   * (fresh identity state) as `publisher`, and `owner` lowercase, or null
-   * where that identity can't sign (an Ethereum wallet identity, no key it
-   * names, a vault that is locked or can't derive it). `storedOwner` is the
-   * owner the feed's record names (freedom-cored 0.50.0, #744), lowercase,
-   * or null where it names none: where both are there and differ, the core
-   * refuses every write of the feed (`ownedElsewhere`). A publisher that
-   * can't sign is shown so (`unavailable`). `{ identityId: null }` for no
-   * such feed, or no feed name the core takes (`fixedFeedName`): the prompt
-   * names no publisher. Never the active identity for want of one.
+   * A fixed feed's write (FIXED_PUBLISHER) as the core describes it before
+   * its prompt (`swarm.describe`, freedom-core #783): the write's own
+   * checks up to its first node call, in its order (the params, the feed's
+   * record, the identity its writes sign with, that key's owner from the
+   * vault, the owner against the feed's record), with the grants the
+   * prompt gives. Resolves `{ refusal }`, the write's own, or `{
+   * identityId, owner, publisher }`: the identity the write signs with and
+   * its key's owner, lowercase, and that identity found in `view` (fresh
+   * identity state) as the prompt names it, or null where `view` has no
+   * such row. Never the active identity for want of one. An answer main
+   * can't read is its own refusal.
    */
-  async function feedPublisher(key, method, params, view) {
-    const none = { identityId: null, owner: null, storedOwner: null, publisher: null };
-    const name = fixedFeedName(method, params);
-    if (name === undefined) return none;
-    let read = feedSigningIdentity(key, name);
-    if (isThenable(read)) read = await read;
-    if (!read || typeof read !== 'object' || typeof read.identityId !== 'string') return none;
-    const address = (value) => (typeof value === 'string' && OWNER_ADDRESS.test(value) ? value.toLowerCase() : null);
-    const owner = address(read.owner);
-    const shown = view.identities.find((identity) => identity.id === read.identityId) ?? null;
-    const publisher = shown && owner === null && !shown.unavailable ? { ...shown, unavailable: true } : shown;
-    return { identityId: read.identityId, owner, storedOwner: address(read.storedOwner), publisher };
+  async function feedPublisher(context, method, params, view) {
+    const { requester } = context;
+    const described = await describeWrite(method, params, requester.key, { context });
+    if (described?.error) return { refusal: described.error };
+    const read = described?.result;
+    const owner = typeof read?.owner === 'string' && OWNER_ADDRESS.test(read.owner) ? read.owner.toLowerCase() : null;
+    const identityId = typeof read?.identityId === 'string' ? read.identityId : read?.identityId === null ? null : undefined;
+    if (owner === null || identityId === undefined) {
+      return { refusal: { code: INTERNAL_ERROR_CODE, message: "Could not read this feed's publisher identity" } };
+    }
+    const publisher = identityId === null ? null : (view.identities.find((identity) => identity.id === identityId) ?? null);
+    return { identityId, owner, publisher };
   }
 
-  /**
-   * What the core answers every write of a fixed feed whose record names
-   * another owner than the key its writes sign with (freedom-cored 0.50.0,
-   * freedom-core #744, deviation `feed-other-owner`; fc-swarm-provider's
-   * feed_write.rs): no reader of the feed would find the update. Main gives
-   * it in the core's words, without asking: no approval makes the write
-   * go. The feed goes on once its wallet is back.
-   */
-  const feedOwnedElsewhere = (name) => ({
-    error: {
-      code: -32602,
-      message: `This feed belongs to another wallet: ${name}`,
-      data: { reason: 'feed_owner_changed' },
-    },
-  });
-
-  // What a fixed feed's write answers when the feed isn't there: the core's
-  // own words for each method (fc-swarm-provider's feed_write.rs).
-  const feedMissing = (method, name) => ({
-    error: {
-      code: -32602,
-      message: method === 'swarm_updateFeed' ? `Feed not found: ${name}` : `Feed not found: ${name}. Create it with createFeed first.`,
-      data: { reason: 'feed_not_found' },
-    },
-  });
   // A user's write of a method the core holds to its approved owner, whose
   // owner the prompt couldn't show: never sent unpinned.
   const OWNER_UNCONFIRMED = Object.freeze({
@@ -1996,24 +1931,14 @@ function createSwarmDispatchers(deps = {}) {
     message: "Freedom couldn't confirm the publisher identity's owner, so nothing was written. Try the request again.",
   });
 
-  // What a fixed feed's write answers when its publisher can't sign: the
-  // core's own words for an Ethereum wallet identity (#89), else main's.
+  // What the core answers a feed grant for an Ethereum wallet identity
+  // (#89): the store's own words (`assertFeedGrantable`).
   const ETHEREUM_WALLET_UNAVAILABLE =
     "Ethereum wallet publisher identities aren't available. Choose another publisher identity.";
   const activeCannotPublish = (publisher) => ({
     error: {
       code: INTERNAL_ERROR_CODE,
       message: `This site's active identity can't publish, so nothing was written. To publish as ${publisher?.label || 'this feed\'s publisher'}, make it the site's identity in its permissions, or approve with "Always allow".`,
-    },
-  });
-
-  const publisherCannotSign = (publisher) => ({
-    error: {
-      code: INTERNAL_ERROR_CODE,
-      message:
-        publisher?.mode === 'ethereum-wallet'
-          ? ETHEREUM_WALLET_UNAVAILABLE
-          : "This feed's publisher identity can't sign, so nothing was written. Choose another publisher identity.",
     },
   });
 
@@ -2073,18 +1998,15 @@ function createSwarmDispatchers(deps = {}) {
 
   // A prompt's choice that the site no longer matches: shown again.
   const SHOWN_CHANGED = 'shown_changed';
-  // A fixed feed's choices that end the request with nothing sent: no such
-  // feed, or a publisher that can't sign; and a pinned write whose owner the
-  // prompt couldn't show.
-  const FEED_MISSING = 'feed_missing';
-  const CANNOT_SIGN = 'cannot_sign';
+  // A pinned write whose owner the prompt couldn't show: nothing sent.
   const OWNER_UNSHOWN = 'owner_unshown';
   // A fixed feed approved once for a site without feed access, whose active
   // identity can't take it: the publisher's ways forward, nothing changed.
   const ACTIVE_CANNOT_PUBLISH = 'active_cannot_publish';
-  // A fixed feed whose record came to name another owner than its signer's
-  // under the lock (`ownedElsewhere`): the core's refusal, nothing changed.
-  const OWNED_ELSEWHERE = 'owned_elsewhere';
+  // A fixed feed's write the core's description refuses under the lock (the
+  // feed gone, its publisher unable to sign, another wallet's feed by
+  // now): the write's own refusal, nothing changed.
+  const DESCRIBED_REFUSAL = 'described_refusal';
   const shownChanged = (message) => Object.assign(new Error(message), { code: SHOWN_CHANGED });
 
   /**
@@ -2122,18 +2044,16 @@ function createSwarmDispatchers(deps = {}) {
    *   on main's prompt (none if another window unlocked it meanwhile), then
    *   the choice is checked against the site again and tried once more. No
    *   other failure is tried again.
-   * - A fixed feed whose record names another owner than the key its writes
-   *   sign with (`ownedElsewhere`, freedom-cored 0.50.0) is refused in the
-   *   core's words (`feedOwnedElsewhere`), with no prompt and nothing
-   *   changed: read before the prompt, once the vault is unlocked (a locked
-   *   one reads no owner), and again under the lock after it.
+   * - A fixed feed's write the core's description refuses (`feedPublisher`:
+   *   no such feed, a publisher that can't sign, another wallet's feed) gets
+   *   the write's own refusal, with no prompt and nothing changed: read
+   *   before the prompt, once the vault is unlocked (a lock the description
+   *   meets is unlocked, and it is read once more), and again under the
+   *   lock after it.
    */
   async function promptForWrite(context, { method, promptParams, nameCheck, rule }) {
     const key = context.requester.key;
     const fixed = FIXED_PUBLISHER.has(method);
-    const feedNamed = fixed ? fixedFeedName(method, promptParams) : undefined;
-    // A write the core refuses before it looks the feed up gets that refusal.
-    const lookedUp = fixed && !refusedBeforeLookup(method, promptParams);
     let ruleTurnedOff = false;
     const noted = (answer) =>
       ruleTurnedOff && answer?.error
@@ -2145,28 +2065,37 @@ function createSwarmDispatchers(deps = {}) {
       let view;
       let preview;
       // A fixed feed's signing identity as the core reads it (`feedPublisher`),
-      // and whether it and the identities were read again to agree.
+      // and whether it and the identities were read again to agree; and,
+      // apart from that, whether a lock met while reading them was unlocked
+      // and the reads made again.
       let feedSigner = null;
       let rereadSigner = false;
-      for (let relocked = false; ; relocked = true) {
+      let lockRetried = false;
+      for (;;) {
         try {
           preview = await previewIdentity(key);
           view = feedView(method, promptParams, await identityState(key), preview);
           if (fixed) {
-            feedSigner = await feedPublisher(key, method, promptParams, view);
-            view.publisher = feedSigner.publisher;
-            // A locked vault reads no owner: unlocked, then read again.
-            if (!relocked && feedSigner.identityId !== null && feedSigner.owner === null && !(await vaultUnlocked())) {
-              const unlocked = await unlockFirst(context, nameCheck, rule);
-              if (unlocked) return noted(unlocked);
-              continue;
+            feedSigner = await feedPublisher(context, method, promptParams, view);
+            if (feedSigner.refusal) {
+              // The vault's lock, in the core's words (`Vault is locked`,
+              // `Vault must be unlocked…`): unlocked on main's prompt, which
+              // asks nothing where another window has unlocked it since,
+              // then read again, once.
+              if (!lockRetried && lockFailure(feedSigner.refusal)) {
+                lockRetried = true;
+                const unlocked = await unlockFirst(context, nameCheck, rule);
+                if (unlocked) return noted(unlocked);
+                continue;
+              }
+              // The write's own refusal: never asked.
+              return noted({ error: feedSigner.refusal });
             }
-            // Another wallet's feed: refused, never asked.
-            if (lookedUp && ownedElsewhere(feedSigner)) return noted(feedOwnedElsewhere(feedNamed));
-            // A publisher that can sign is shown as a row of the site's
-            // identities with that very owner, or nothing is asked: the two
-            // reads read again together, once, then refused.
-            if (feedSigner.owner !== null && !sameOwner(feedSigner.publisher?.owner ?? null, feedSigner.owner)) {
+            view.publisher = feedSigner.publisher;
+            // The publisher is shown as a row of the site's identities with
+            // that very owner, or nothing is asked: the two reads read again
+            // together, once, then refused.
+            if (!sameOwner(feedSigner.publisher?.owner ?? null, feedSigner.owner)) {
               if (!rereadSigner) {
                 rereadSigner = true;
                 continue;
@@ -2177,7 +2106,8 @@ function createSwarmDispatchers(deps = {}) {
           break;
         } catch (err) {
           // The vault locked again while the prompt's identities were read.
-          if (!relocked && lockFailure(err)) {
+          if (!lockRetried && lockFailure(err)) {
+            lockRetried = true;
             const unlocked = await unlockFirst(context, nameCheck, rule);
             if (unlocked) return noted(unlocked);
             continue;
@@ -2186,6 +2116,15 @@ function createSwarmDispatchers(deps = {}) {
         }
       }
       if (!(await context.nameHolds(nameCheck))) return noted(error(NO_ADDRESS));
+      // A fixed feed's description waited on the core: the site's
+      // connection read again after it, so a site disconnected meanwhile is
+      // refused, never asked. (What the prompt writes is checked again
+      // under the site's lock, as before.)
+      if (fixed) {
+        const still = await observeGrant(context, nameCheck);
+        if (still.refused) return noted(still.refused);
+        if (!still.record) return noted(error(NO_LONGER_CONNECTED));
+      }
       const decision = await context.prompt({ kind: 'swarm.feed', view, choices: feedChoices(view) });
       if (decision.error) return noted({ error: decision.error });
       if (decision.closed || decision.approve !== true) return noted(error(FEED_REJECTED));
@@ -2195,12 +2134,17 @@ function createSwarmDispatchers(deps = {}) {
       const signer = fixed
         ? view.publisher
         : [...view.identities, view.newIdentity].find((identity) => identity.id === picked);
-      // The fixed feed's signing identity as the prompt showed it, read
-      // again under the lock: another identity or owner since is asked again,
-      // and another wallet's feed by now is refused, with nothing changed.
+      // The fixed feed's signing identity as the prompt showed it, described
+      // again under the lock: another identity or owner since is asked
+      // again, and a write the description now refuses (the feed gone,
+      // another wallet's feed by now) gets that refusal, with nothing
+      // changed; a lock it meets is unlocked and tried once more.
       const sameFeedSigner = async () => {
-        const now = await feedPublisher(key, method, promptParams, view);
-        if (lookedUp && ownedElsewhere(now)) throw Object.assign(new Error('feed owned elsewhere'), { code: OWNED_ELSEWHERE });
+        const now = await feedPublisher(context, method, promptParams, view);
+        if (now.refusal && lockFailure(now.refusal)) {
+          throw Object.assign(new Error(now.refusal.message), { code: 'vault_locked' });
+        }
+        if (now.refusal) throw Object.assign(new Error(now.refusal.message), { code: DESCRIBED_REFUSAL, refusal: now.refusal });
         return now.identityId === feedSigner.identityId && sameOwner(now.owner, feedSigner.owner);
       };
       // Whether the prompt said "Always allow" makes the publisher active.
@@ -2227,15 +2171,6 @@ function createSwarmDispatchers(deps = {}) {
               }
             } else if (fixed) {
               if (!(await sameFeedSigner())) throw shownChanged("This feed's publisher identity changed meanwhile");
-              // Still no such feed: the core's own refusal, nothing sent. A
-              // write the core refuses before it looks gets its refusal.
-              if (feedSigner.identityId === null && lookedUp) throw Object.assign(new Error('no feed'), { code: FEED_MISSING });
-              // A publisher that can't sign: nothing approved once can write
-              // the feed, so nothing is sent. Locked, it is unlocked first.
-              if (lookedUp && feedSigner.identityId !== null && feedSigner.owner === null) {
-                if (!(await vaultUnlocked())) throw Object.assign(new Error('Vault is locked'), { code: 'vault_locked' });
-                throw Object.assign(new Error('cannot sign'), { code: CANNOT_SIGN });
-              }
               const switches = alwaysAllow && live?.activeIdentityId !== signer.id;
               // A switch the prompt didn't show: asked again.
               if (switches && !switchShown) throw shownChanged("This site's publisher identity changed meanwhile");
@@ -2281,9 +2216,7 @@ function createSwarmDispatchers(deps = {}) {
             if (shown < MAX_FEED_PROMPTS) break;
             return noted(error(IDENTITY_CHANGED_ELSEWHERE));
           }
-          if (err?.code === FEED_MISSING) return noted(feedMissing(method, feedNamed));
-          if (err?.code === OWNED_ELSEWHERE) return noted(feedOwnedElsewhere(feedNamed));
-          if (err?.code === CANNOT_SIGN) return noted(publisherCannotSign(view.publisher));
+          if (err?.code === DESCRIBED_REFUSAL) return noted({ error: err.refusal });
           if (err?.code === ACTIVE_CANNOT_PUBLISH) return noted(activeCannotPublish(view.publisher));
           if (err?.code === OWNER_UNSHOWN) return noted(error(OWNER_UNCONFIRMED));
           if (!retried && lockFailure(err)) {
@@ -2546,5 +2479,4 @@ module.exports = {
   SWARM_PAGE_METHODS,
   createSwarmDispatchers,
   registerSwarmPageEvents,
-  signInExpiryRefusal,
 };

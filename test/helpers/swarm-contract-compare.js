@@ -570,8 +570,9 @@ function stepString(step, field) {
 
 /**
  * The feed a step's fixed write names, as the core looks it up
- * (page-swarm.js `fixedFeedName`): an update's `feedId`, any non-empty
- * string; an entry's `name`, as `feedName` accepts one.
+ * (fc-swarm-provider's feed_write.rs): an update's `feedId`, any non-empty
+ * string; an entry's `name`, as `feedName` accepts one. The case's model,
+ * not main's: main reads neither (freedom-core #783).
  */
 function stepFeedName(step) {
   if (step.method === 'swarm_updateFeed') {
@@ -582,9 +583,9 @@ function stepFeedName(step) {
 }
 
 /**
- * Whether the core looks up a step's fixed feed (page-swarm.js
- * `refusedBeforeLookup`, reversed): a name it takes, and for an update a
- * 64-hex reference.
+ * Whether the core looks up a step's fixed feed (feed_write.rs's params,
+ * before its record): a name it takes, and for an update a 64-hex
+ * reference. The case's model, as `stepFeedName`.
  */
 function stepLooksUp(step) {
   if (stepFeedName(step) === undefined) return false;
@@ -727,15 +728,12 @@ function afterWanted(kase, deviated = null, beforeAnyNode = false) {
  * The `swarm.request`s main sends the core for a step, each its method and
  * approval: the step's own where the reference's reached its backend (its
  * `service` event, with the approval the reference gave it;
- * `swarm_unsubscribe` never reaches the core, D5), but none for a fixed
- * feed's write its prompt approved where main answers it itself (`quiet`:
- * no such feed, or a publisher that can't sign; freedom-core #756). A
- * `MAIN_ASKS` case names its own.
+ * `swarm_unsubscribe` never reaches the core, D5). A `MAIN_ASKS` case
+ * names its own.
  */
-function sentWanted(step, asks, quiet = false) {
+function sentWanted(step, asks) {
   if (asks) return asks.sent;
   const out = [];
-  if (quiet) return out;
   const service = (step.events || []).find((event) => event.service)?.service;
   if (service && step.method !== 'swarm_unsubscribe') {
     // How main approved it: as the reference recorded it where it did;
@@ -1098,6 +1096,30 @@ function refusedByCheck(kase, k) {
   return { answer: { error } };
 }
 
+/**
+ * The fixed feed writes main now refuses before their prompt (freedom-core
+ * #783, design 0015's deviation `feed-write-before-prompt`): an update or
+ * entry the reference prompted for (`swarm.feed`), whose params pass, and
+ * which the core then refused on the feed's state. No feed of that name in
+ * the case's store, or a publisher that can't sign (an Ethereum wallet
+ * identity). The core's description of the write, which main asks once
+ * the site is connected and the vault unlocked, gives that refusal: main
+ * shows no feed prompt (the manifest sheet and the unlock before it are
+ * shown as before), writes nothing (no feed grant) and sends the core no
+ * request. Read from the case alone. `{ answer }`, the step's recorded
+ * refusal, or null where the step goes as the reference's did.
+ */
+function refusedByDescription(kase, k, mainWallet = null) {
+  const step = kase.steps[k];
+  if (!FIXED_PUBLISHER.has(step.method) || step.page === false) return null;
+  if (!promptsOf(step).some((prompt) => prompt.kind === 'swarm.feed')) return null;
+  if (!stepLooksUp(step)) return null;
+  const missing = !storedFeed(kase, step);
+  if (!missing && publisherWanted(kase, step, mainWallet)?.unavailable !== true) return null;
+  const answer = expectedAnswer(step);
+  return 'error' in answer ? { answer: { error: answer.error } } : null;
+}
+
 function compareCase(kase, record) {
   const problems = [];
   const deviation = deviationOf(kase);
@@ -1150,11 +1172,18 @@ function compareCase(kase, record) {
     // The core's params check refuses it before any prompt or hand-off:
     // no node request either, and main's answer is the check's.
     const checked = !asks && (how === 'reference' || how === 'exact') ? refusedByCheck(kase, k) : null;
-    const refusedFirst = checked !== null;
-    if (refusedFirst) {
+    // The core's description refuses it before its prompt: no prompt of
+    // its own, nothing written or sent.
+    const described = !asks && !checked && how === 'reference' ? refusedByDescription(kase, k, record.mainWallet) : null;
+    const refusedFirst = checked !== null || described !== null;
+    if (checked) {
       wantRequests = [];
       want = checked.answer;
       if (how === 'exact' && k === last) deviated = want;
+      refusedSteps += 1;
+    } else if (described) {
+      wantRequests = [];
+      want = described.answer;
       refusedSteps += 1;
     }
     let cancelledHere = false;
@@ -1202,15 +1231,7 @@ function compareCase(kase, record) {
     // Every swarm.request main sent for the step, each its method and
     // approval, in order: nothing early-refused sent besides.
     const sent = (ran.sent || []).map(({ method, approval }) => ({ method, approval: approval ?? null }));
-    // A fixed feed's prompt main answers itself once approved, where the
-    // core would look the feed up: no feed of that name in the case's
-    // store, or a publisher that can't sign.
-    const fixedPrompt = FIXED_PUBLISHER.has(step.method) && ran.prompts.some((p) => p.kind === 'swarm.feed');
-    const quiet =
-      fixedPrompt &&
-      stepLooksUp(step) &&
-      (!storedFeed(kase, step) || publisherWanted(kase, step, record.mainWallet)?.unavailable === true);
-    const wantSent = refusedFirst ? [] : sentWanted(step, asks, quiet);
+    const wantSent = refusedFirst ? [] : sentWanted(step, asks);
     if (!isDeepStrictEqual(sent, wantSent)) problems.push(`step ${k} sent: ${show(sent)} against ${show(wantSent)}`);
     if (!model() && ran.prompts.some((p) => p.kind === 'swarm.feed')) {
       problems.push(`step ${k}: keys.json wasn't found, so the feed prompt's identities can't be modelled`);
@@ -1230,7 +1251,10 @@ function compareCase(kase, record) {
       if (!isDeepStrictEqual(kinds, asks.prompts)) problems.push(`step ${k} prompts: ${show(kinds)} against ${show(asks.prompts)}`);
       return;
     }
-    const wantPrompts = refusedFirst ? [] : promptsOf(step).map((p) => wantedPrompt(p, step));
+    // A write the description refuses keeps the prompts before it: the
+    // manifest's sheet, the vault's unlock.
+    const shownFirst = described ? promptsOf(step).filter((p) => p.kind !== 'swarm.feed') : [];
+    const wantPrompts = checked ? [] : (described ? shownFirst : promptsOf(step)).map((p) => wantedPrompt(p, step));
     const gotPrompts = ran.prompts.map((p, i) => {
       walletRowsHeld(p, { kase, step, k, problems, mainWallet: record.mainWallet });
       return walletLabels(gotPrompt(p, { kase, step, k, problems, mainWallet: record.mainWallet }), wantPrompts[i], record.mainWallet);
@@ -1252,7 +1276,7 @@ function compareCase(kase, record) {
   if (refusedSteps > 0) {
     // Nothing ran: the stores as the case began, no identity touched and no
     // history row. Every such case is one step.
-    if (kase.steps.length !== 1) problems.push(`a step the params check refuses in a case of ${kase.steps.length} steps: its rows can't be told apart`);
+    if (kase.steps.length !== 1) problems.push(`a step refused before its prompt in a case of ${kase.steps.length} steps: its rows can't be told apart`);
     wantAfter = { feeds: kase.feeds ?? null, history: [] };
   }
   if (fixedText(record.after.feeds, wantAfter.feeds, fix) !== wantAfter.feeds) {
@@ -1324,6 +1348,7 @@ module.exports = {
   PARAMS_CHECKED,
   SIGNATURE_REFUSED,
   refusedByCheck,
+  refusedByDescription,
   closesPrompts,
   compareCase,
   coreWants,

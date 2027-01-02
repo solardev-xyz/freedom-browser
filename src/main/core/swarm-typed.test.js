@@ -151,6 +151,56 @@ describe('writePageParams', () => {
   const KIB = 1024;
   const b64 = (bytes) => Buffer.from(bytes).toString('base64');
 
+  // freedom-core #787's review (browser #1664, A3, then B2 and C1): a check or
+  // a description carries the params as the request would, but the core reads
+  // no part of it. So a string's part is measured by its UTF-8 length alone,
+  // with no copy. Bytes are views and copy nothing anyway. A `{ type: 'Buffer',
+  // data }` is still converted (a copy), so what the conversion refuses is
+  // refused here too. Inline data are written as ever.
+  test('lengthsOnly: the typed params of the full writing, a string part by its length alone, Buffer JSON converted', () => {
+    const cases = [
+      ['a large string, two UTF-8 bytes a character', 'swarm_writeFeedEntry', { name: 'n', data: 'é'.repeat(70 * KIB) }],
+      ['a lone surrogate in a large string, as U+FFFD', 'swarm_publishData', { data: `${'a'.repeat(70 * KIB)}\ud800` }],
+      ['large bytes of each kind', 'swarm_publishFiles', {
+        files: [
+          { path: 'a', bytes: new Uint8Array(80 * KIB) },
+          { path: 'b', bytes: new ArrayBuffer(90 * KIB) },
+          { path: 'c', bytes: { type: 'Buffer', data: new Array(100 * KIB).fill(1) } },
+        ],
+      }],
+      ['inline data past the inline total', 'swarm_publishFiles', {
+        files: Array.from({ length: 5 }, (_, i) => ({ path: String(i), bytes: new Uint8Array(60 * KIB) })),
+      }],
+    ];
+    for (const [what, method, params] of cases) {
+      const full = writePageParams(method, params);
+      const lengths = writePageParams(method, params, { lengthsOnly: true });
+      expect({ what, typed: lengths.typed }).toEqual({ what, typed: full.typed });
+      expect({ what, parts: [...lengths.parts].map(([part, held]) => [part, held.byteLength]) }).toEqual({
+        what,
+        parts: [...full.parts].map(([part, bytes]) => [part, bytes.byteLength]),
+      });
+      // Only a string's part goes uncopied.
+      const stringParts = [...lengths.parts.values()].reduce((sum, held) => sum + (held instanceof Uint8Array ? 0 : held.byteLength), 0);
+      expect({ what, copies: lengths.copies }).toEqual({ what, copies: full.copies - stringParts });
+    }
+  });
+
+  // Codex on #1664 (B2): a `{ type: 'Buffer', data }` past the inline total
+  // is converted as ever under `lengthsOnly`, so what its conversion refuses
+  // (a bigint among its bytes) is refused by the check and the description
+  // too, not only by the request after its prompt.
+  test("lengthsOnly converts a Buffer JSON part, and refuses what its conversion refuses", () => {
+    const inline = Array.from({ length: 4 }, (_, i) => ({ path: String(i), bytes: new Uint8Array(64 * KIB) }));
+    const bad = { files: [...inline, { path: 'x', bytes: { type: 'Buffer', data: [1n] } }] };
+    expect(() => writePageParams('swarm_publishFiles', bad)).toThrow('Cannot convert a BigInt value to a number');
+    expect(() => writePageParams('swarm_publishFiles', bad, { lengthsOnly: true })).toThrow('Cannot convert a BigInt value to a number');
+    const good = { files: [...inline, { path: 'x', bytes: { type: 'Buffer', data: [1, 2] } }] };
+    const lengths = writePageParams('swarm_publishFiles', good, { lengthsOnly: true });
+    expect(lengths.parts.get(0)).toBeInstanceOf(Uint8Array);
+    expect([...lengths.parts.get(0)]).toEqual([1, 2]);
+  });
+
   test('data where a method reads it: bytes of each kind, and a string as its UTF-8', () => {
     const bytes = new Uint8Array([1, 2, 3]);
     expect(writePageParams('swarm_publishData', { data: bytes }).typed).toEqual({

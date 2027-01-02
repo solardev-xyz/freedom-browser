@@ -247,6 +247,7 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     notGrantable: false,
     feedSigners: {},
     feedSignerReads: 0,
+    signInExpiry: null,
     // Keys whose record the mirror hides for now (a narrowing write out), as
     // the core last confirmed connected: their grant is asked of the core
     // (`confirmPermission`), counted.
@@ -260,8 +261,44 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     return {
       ...grant,
       ...(state.messaging ? { messaging: { grantedAt: 1 } } : {}),
-      ...(state.storage ? { storage: { grantedAt: 1 } } : {}),
+      // `state.storage`: true (granted at 1), or the time it was granted.
+      ...(state.storage ? { storage: { grantedAt: state.storage === true ? 1 : state.storage } } : {}),
     };
+  };
+  // The core's description of an update or entry before main's prompt
+  // (`swarm.describe`, freedom-core #783), as the scripted core answers it
+  // from the feed's signing identity as it holds it (`state.feedSigners`, by
+  // feed name: `{ identityId, owner, storedOwner? }`, or null for no such
+  // feed), in the write's order: no such feed, the vault's lock or a
+  // publisher that can't sign (`owner: null`), another wallet's feed (a
+  // `storedOwner` that differs), else the publisher. A signer's own
+  // `refusal` is answered as it is. Each description is counted. A
+  // sign-in's is `state.signInExpiry` (`{ ms, refusal }`, or null).
+  harness.core().describeWrite = (body) => {
+    const method = body.method?.string;
+    const params = readTyped(body.params);
+    if (method === 'swarm_signIn') return typedResult({ expiry: state.signInExpiry });
+    state.feedSignerReads += 1;
+    const name = method === 'swarm_updateFeed' ? params?.feedId : params?.name;
+    const signer = typeof state.feedSigners === 'function' ? state.feedSigners(name) : state.feedSigners[name];
+    const refused = (failure) => ({ error_typed: writeTyped(failure) });
+    if (!signer) {
+      const message = method === 'swarm_updateFeed' ? `Feed not found: ${name}` : `Feed not found: ${name}. Create it with createFeed first.`;
+      return refused({ code: -32602, message, data: { reason: 'feed_not_found' } });
+    }
+    if (signer.refusal) return refused(signer.refusal);
+    if (signer.owner === null) {
+      if (String(signer.identityId).startsWith('ethereum-wallet')) return refused({ code: -32603, message: ETHEREUM_WALLET });
+      if (!state.unlocked) return refused({ code: -32603, message: 'Vault must be unlocked to derive publisher keys' });
+      return refused({ code: -32603, message: CANNOT_SIGN });
+    }
+    // The record's owner as the core reads it: an address, with or without
+    // its `0x`, in any case; anything else names nobody.
+    const stored = typeof signer.storedOwner === 'string' ? signer.storedOwner.replace(/^0x/, '').toLowerCase() : null;
+    if (stored !== null && /^[0-9a-f]{40}$/.test(stored) && stored !== signer.owner.replace(/^0x/, '').toLowerCase()) {
+      return refused({ code: -32602, message: `This feed belongs to another wallet: ${name}`, data: { reason: 'feed_owner_changed' } });
+    }
+    return typedResult({ identityId: signer.identityId, owner: signer.owner });
   };
   const switched = (key) => {
     if (state.identityFails) throw state.identityFails;
@@ -313,7 +350,8 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     updateLastUsed: async (key, _page, beforeWrite) => {
       if (state.lastUsedFails) throw new Error('The identity core gave no answer');
       if (!state.grants.has(key)) return false;
-      if (beforeWrite && beforeWrite() === false) return false;
+      // The caller's last check, on the record the writer read.
+      if (beforeWrite && beforeWrite(recordOf(key)) === false) return false;
       state.lastUsedWrites += 1;
       return true;
     },
@@ -345,7 +383,7 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     hasStorageGrant: () => state.storage,
     grantStorage: async (key, page, beforeWrite) => {
       if (!state.grants.has(key)) return false;
-      if (beforeWrite && beforeWrite() === false) return false;
+      if (beforeWrite && beforeWrite(recordOf(key)) === false) return false;
       state.storageWrites.push({ key, page });
       state.storage = true;
       return true;
@@ -359,15 +397,7 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
       const grant = state.grants.get(key);
       if (!grant) return null;
       const covers = (rule) => (grant.autoApprove?.[rule] === true ? { [`${rule}SignerMatches`]: state.covers[rule] } : {});
-      return { ...grant, ...covers('feeds'), ...covers('signing') };
-    },
-    // The identity a feed's writes sign with, as the core reads it
-    // (`getFeedSigningIdentity`, freedom-core #756): `state.feedSigners`, by
-    // feed name; null for no such feed. Each read is counted.
-    feedSigningIdentity: async (_key, name) => {
-      state.feedSignerReads += 1;
-      const signer = typeof state.feedSigners === 'function' ? state.feedSigners(name) : state.feedSigners[name];
-      return signer ? structuredClone(signer) : null;
+      return { ...recordOf(key), ...covers('feeds'), ...covers('signing') };
     },
     setAutoApprove: async (key, type, enabled, page, extra) => {
       if (state.ruleGrantFails) {
@@ -375,6 +405,8 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
         state.ruleGrantFails = null;
         throw err;
       }
+      if (!state.grants.has(key)) return false;
+      if (enabled && extra?.beforeWrite && extra.beforeWrite(recordOf(key)) === false) return false;
       state.ruleGrants.push({ key, type, enabled, extra });
       return state.grants.has(key);
     },
@@ -524,6 +556,12 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
 }
 
 const typedResult = (value) => ({ result_typed: writeTyped(value) });
+// The core's refusal of a feed write whose publisher can't sign, as the
+// scripted core gives it (`resolveSwarmSigner`'s, for an app-scoped
+// identity with no key).
+const CANNOT_SIGN = 'App-scoped identity is missing a publisher key index';
+// #89's refusal of an Ethereum wallet identity, the core's words.
+const ETHEREUM_WALLET = "Ethereum wallet publisher identities aren't available. Choose another publisher identity.";
 
 /** The core's `chunk` call for address `a`, as it writes one. */
 const chunkCall = (a) => ({
@@ -1282,6 +1320,25 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
     expect(env.core().requests('swarm.request')).toEqual([]);
   });
 
+  // Codex on #1664's second look (B2): a `{ type: 'Buffer', data }` past
+  // the inline total is converted by the params check as by the request, so
+  // one the conversion refuses is refused before the prompt, with no rule or
+  // last use written.
+  test("a Buffer JSON file past the inline total that the request can't write: refused before the prompt, nothing written", async () => {
+    const env = await setup({ rules: { ...RULES, publish: false } });
+    const files = [
+      ...Array.from({ length: 4 }, (_, i) => ({ path: `${i}.bin`, bytes: new Uint8Array(64 * KIB) })),
+      { path: 'x.bin', bytes: { type: 'Buffer', data: [1n] } },
+    ];
+    expect(await env.tab().ask('swarm_publishFiles', { files })).toEqual({ error: { code: -32602, message: 'Invalid parameters' } });
+    expect({ prompts: env.prompts().length, rules: env.state.ruleGrants, lastUsed: env.state.lastUsedWrites, sent: env.core().requests('swarm.request').length }).toEqual({
+      prompts: 0,
+      rules: [],
+      lastUsed: 0,
+      sent: 0,
+    });
+  });
+
   // Every tier main prompts for, and the two that hand over with no
   // prompt (an upload's status, a subscription): the refusal before the
   // prompt or the hand-off.
@@ -1317,10 +1374,16 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
     afterEach(() => jest.restoreAllMocks());
     const PAST = { code: -32602, message: 'expirationTime is in the past', data: { reason: 'invalid_params' } };
     const expiring = () => ({ nonce: 'k7Xf2Qp9rTz4', expirationTime: new Date(clock + 60_000).toISOString() });
+    // The core's description of the sign-in (freedom-core #783): the
+    // moment its expiry brings the request's refusal.
+    const expiresIn = (env, ms) => {
+      env.state.signInExpiry = { ms: clock + ms, refusal: PAST };
+    };
 
     test("during the grant's prompt: no storage access written, and nothing sent", async () => {
       const env = await setup({ rules: { ...RULES, storage: false } });
       env.state.storage = false;
+      expiresIn(env, 60_000);
       const page = env.tab(WEB_URL);
       const asked = page.ask('swarm_signIn', expiring());
       await until(() => env.prompts().length === 1, 'the grant prompt');
@@ -1331,10 +1394,54 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
       expect(env.state.storageWrites).toEqual([]);
       expect(env.state.ruleGrants).toEqual([]);
       expect(env.core().requests('swarm.request')).toEqual([]);
+      // Described once, before the grant's prompt.
+      expect(env.core().descriptions().map((d) => d.params.method)).toEqual([{ string: 'swarm_signIn' }]);
+    });
+
+    test('a moment still ahead at the last write: the sign-in goes, with no expiry of main\'s own reading', async () => {
+      const env = await setup({ rules: { ...RULES, storage: false } });
+      // Whatever the page's text says, the core's moment decides.
+      env.state.signInExpiry = { ms: clock + 600_000, refusal: PAST };
+      const page = env.tab(WEB_URL);
+      const asked = page.ask('swarm_signIn', { nonce: 'k7Xf2Qp9rTz4', expirationTime: new Date(clock + 1).toISOString() });
+      await until(() => env.prompts().length === 1, 'the sign-in prompt');
+      clock += 120_000;
+      env.decide(env.prompts()[0].handle, true, { alwaysAllow: false });
+      const request = await env.swarmRequest();
+      env.core().respond(request.id, typedResult({ message: 'm', signature: `0x${'11'.repeat(65)}`, address: `0x${'22'.repeat(20)}` }));
+      expect((await asked).result).toMatchObject({ message: 'm' });
+    });
+
+    test("a sign-in the core's description refuses: that refusal, with no prompt and nothing written", async () => {
+      const env = await setup({ rules: { ...RULES, storage: false } });
+      env.state.storage = false;
+      env.core().describeWrite = () => ({ error_typed: writeTyped(PAST) });
+      const page = env.tab(WEB_URL);
+      expect(await page.ask('swarm_signIn', expiring())).toEqual({ error: PAST });
+      expect({ prompts: env.prompts().length, storage: env.state.storageWrites, sent: env.core().requests('swarm.request') }).toEqual({
+        prompts: 0,
+        storage: [],
+        sent: [],
+      });
+    });
+
+    test('a sign-in main could get no description of: refused, with no prompt and nothing written', async () => {
+      const env = await setup({ rules: { ...RULES, storage: false } });
+      env.state.storage = false;
+      env.core().describeWrite = () => ({ fail: { code: 'not_moved', message: 'The stores have not moved yet' } });
+      const page = env.tab(WEB_URL);
+      const answer = await page.ask('swarm_signIn', expiring());
+      expect(answer.error).toMatchObject({ code: -32603 });
+      expect({ prompts: env.prompts().length, storage: env.state.storageWrites, sent: env.core().requests('swarm.request') }).toEqual({
+        prompts: 0,
+        storage: [],
+        sent: [],
+      });
     });
 
     test("during the sign-in's own prompt, a one-time approval: no last use written, nothing sent", async () => {
       const env = await setup({ rules: { ...RULES, storage: false } });
+      expiresIn(env, 60_000);
       const page = env.tab(WEB_URL);
       const asked = page.ask('swarm_signIn', expiring());
       await until(() => env.prompts().length === 1, 'the sign-in prompt');
@@ -1347,6 +1454,7 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
 
     test('during the sign-in\'s own prompt, with "Always allow": no rule written', async () => {
       const env = await setup({ rules: { ...RULES, storage: false } });
+      expiresIn(env, 60_000);
       const page = env.tab(WEB_URL);
       const asked = page.ask('swarm_signIn', expiring());
       await until(() => env.prompts().length === 1, 'the sign-in prompt');
@@ -1357,6 +1465,152 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
       expect(env.state.ruleGrants).toEqual([]);
       expect(env.core().requests('swarm.request')).toEqual([]);
     });
+  });
+
+  // Codex on #1664 (A1): what the site's grant was before the sign-in's
+  // description is not relied on after it. The description's reply held
+  // while the grant changes, then let go.
+  describe('the grant changing while the sign-in is described', () => {
+    const NONCE = { nonce: 'k7Xf2Qp9rTz4' };
+    // The description, held: answered by the test.
+    const hold = (env) => {
+      env.core().describeWrite = () => undefined;
+    };
+    const release = async (env) => {
+      await until(() => env.core().descriptions().length === 1, 'the description');
+      env.core().respond(env.core().descriptions()[0].id, typedResult({ expiry: null }));
+    };
+    const written = (env) => ({
+      prompts: env.prompts().map((p) => ({ kind: p.kind, grantMode: p.view.grantMode })),
+      storage: env.state.storageWrites.length,
+      rules: env.state.ruleGrants,
+      lastUsed: env.state.lastUsedWrites,
+      sent: env.core().requests('swarm.request').length,
+    });
+
+    test('the storage grant and its rule revoked: the grant is asked for again, never assumed; rejected, nothing written', async () => {
+      const env = await setup();
+      hold(env);
+      const asked = env.tab(WEB_URL).ask('swarm_signIn', NONCE);
+      await until(() => env.core().descriptions().length === 1, 'the description');
+      env.state.storage = false;
+      env.state.grants.get(WEB_KEY).autoApprove.storage = false;
+      await release(env);
+      await until(() => env.prompts().length === 1, 'a prompt');
+      env.decide(env.prompts()[0].handle, false);
+      expect(await asked).toEqual({ error: { code: 4001, message: 'User rejected the request' } });
+      expect(written(env)).toEqual({
+        prompts: [{ kind: 'swarm.storage', grantMode: true }],
+        storage: 0,
+        rules: [],
+        lastUsed: 0,
+        sent: 0,
+      });
+    });
+
+    // Codex on #1664's second look (B1): the current grant decides whether
+    // the grant's prompt is needed, but the rule answers only under the
+    // grant the request came with, held still: one given or given again
+    // meanwhile asks for the sign-in itself.
+    test.each([
+      ['given while it was described, with its rule', false, 5],
+      ['revoked and given again while it was described', true, 7],
+    ])('a storage grant %s: no grant prompt, but the sign-in is asked, never the rule\'s', async (_what, heldFirst, grantedAt) => {
+      const env = await setup();
+      env.state.storage = heldFirst;
+      hold(env);
+      const asked = env.tab(WEB_URL).ask('swarm_signIn', NONCE);
+      await until(() => env.core().descriptions().length === 1, 'the description');
+      env.state.storage = grantedAt;
+      env.state.grants.get(WEB_KEY).autoApprove.storage = true;
+      await release(env);
+      await until(() => env.prompts().length === 1, 'the sign-in prompt');
+      env.decide(env.prompts()[0].handle, false);
+      expect(await asked).toEqual({ error: { code: 4001, message: 'User rejected the request' } });
+      expect(written(env)).toEqual({
+        prompts: [{ kind: 'swarm.storage', grantMode: false }],
+        storage: 0,
+        rules: [],
+        lastUsed: 0,
+        sent: 0,
+      });
+    });
+
+    test('the same storage grant held throughout, with its rule: the rule answers, with no prompt', async () => {
+      const env = await setup();
+      hold(env);
+      const asked = env.tab(WEB_URL).ask('swarm_signIn', NONCE);
+      await release(env);
+      const request = await env.swarmRequest();
+      expect(request.params.approval).toBe('auto');
+      env.core().respond(request.id, typedResult({ message: 'm', signature: `0x${'11'.repeat(65)}`, address: `0x${'22'.repeat(20)}` }));
+      expect((await asked).result).toMatchObject({ message: 'm' });
+      expect(env.prompts()).toEqual([]);
+    });
+
+    test('the site disconnected: refused, with no prompt and nothing written', async () => {
+      const env = await setup();
+      hold(env);
+      const asked = env.tab(WEB_URL).ask('swarm_signIn', NONCE);
+      await until(() => env.core().descriptions().length === 1, 'the description');
+      env.state.grants.delete(WEB_KEY);
+      await release(env);
+      expect(await asked).toEqual({
+        error: { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_connected' } },
+      });
+      expect(written(env)).toEqual({ prompts: [], storage: 0, rules: [], lastUsed: 0, sent: 0 });
+    });
+
+    test('the storage grant revoked while the sign-in\'s own prompt is open, "Always allow" chosen: no rule or last use written, and the core\'s refusal', async () => {
+      const env = await setup({ rules: { ...RULES, storage: false } });
+      const asked = env.tab(WEB_URL).ask('swarm_signIn', NONCE);
+      await until(() => env.prompts().length === 1, 'the sign-in prompt');
+      expect(env.prompts()[0].view.grantMode).toBe(false);
+      env.state.storage = false;
+      env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
+      const request = await env.swarmRequest();
+      const NOT_GRANTED = { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'storage_not_granted' } };
+      env.core().respond(request.id, { error_typed: writeTyped(NOT_GRANTED) });
+      expect(await asked).toEqual({ error: NOT_GRANTED });
+      expect({ rules: env.state.ruleGrants, lastUsed: env.state.lastUsedWrites }).toEqual({ rules: [], lastUsed: 0 });
+    });
+  });
+
+  // Codex on #1664 (A2): the core's answer for a sign-in is held to its
+  // params, with no date read by main: `expiry: null` only where the page
+  // gave no expiry, else a safe integer of milliseconds and the request's
+  // own refusal. Anything else fails closed, before any prompt or write.
+  test.each([
+    ['no expiry for params that give one', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: null }],
+    ['a moment past a safe integer', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: { ms: 1e28, refusal: { code: -32602, message: 'past' } } }],
+    ['a fractional moment', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: { ms: 1.5, refusal: { code: -32602, message: 'past' } } }],
+    ['a moment as text', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: { ms: '1893456000000', refusal: { code: -32602, message: 'past' } } }],
+    ['no refusal', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: { ms: 1893456000000 } }],
+    ['a refusal with another member', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: { ms: 1893456000000, refusal: { code: -32602, message: 'past', extra: 1 } } }],
+    ['a refusal whose data is no object', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: { ms: 1893456000000, refusal: { code: -32602, message: 'past', data: 'x' } } }],
+    ['an expiry for params that give none', {}, { expiry: { ms: 1893456000000, refusal: { code: -32602, message: 'past' } } }],
+    ['no expiry member', {}, {}],
+  ])("a sign-in answer with %s: refused, with no prompt and nothing written", async (_what, extra, answer) => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    env.state.storage = false;
+    env.core().describeWrite = () => typedResult(answer);
+    expect(await env.tab(WEB_URL).ask('swarm_signIn', { nonce: 'k7Xf2Qp9rTz4', ...extra })).toEqual({
+      error: { code: -32603, message: 'Could not read the sign-in' },
+    });
+    expect({ prompts: env.prompts().length, storage: env.state.storageWrites, lastUsed: env.state.lastUsedWrites }).toEqual({
+      prompts: 0,
+      storage: [],
+      lastUsed: 0,
+    });
+  });
+
+  test('a sign-in whose expirationTime is undefined is one with no expiry', async () => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    env.core().describeWrite = () => typedResult({ expiry: null });
+    const asked = env.tab(WEB_URL).ask('swarm_signIn', { nonce: 'k7Xf2Qp9rTz4', expirationTime: undefined });
+    await until(() => env.prompts().length === 1, 'the sign-in prompt');
+    env.decide(env.prompts()[0].handle, false);
+    expect((await asked).error).toMatchObject({ code: 4001 });
   });
 
   test('without the grant: its prompt first, written for the page, then the sign-in\'s own prompt, which the rule of a fresh grant never answers', async () => {
@@ -2187,9 +2441,9 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     expect(methodsOf(env)).toEqual(sent);
   });
 
-  // The publisher is the identity the core reads the feed's writes sign
-  // with (`getFeedSigningIdentity`, #756), never the active one for want
-  // of it: one of the site's, one the identities don't list, or no feed.
+  // The publisher is the identity the core's description names as the one
+  // the feed's writes sign with (freedom-core #783), never the active one
+  // for want of it.
   test.each([
     ['its identity', { blog: { identityId: 'app-scoped:a', owner: OWNER_A } }, { id: 'app-scoped:a', owner: OWNER_A }, OWNER_A.toLowerCase()],
   ])("a direct prompt for an entry of a feed whose signing identity is %s: that publisher, never the active one", async (_what, signers, publisher, approvedOwner) => {
@@ -2253,19 +2507,10 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
   });
 
   // An update's id is any non-empty string the core looks up, so one with a
-  // slash is read and pinned like any other; an entry's name the methods
-  // refuse fails at the core before it looks or signs, so it goes unpinned.
-  // An update whose reference the core refuses goes to it too, before any
-  // local missing feed or unsigning publisher, so its `invalid_reference`
-  // comes first; its feed's publisher is still read, shown, and pinned to
-  // the owner its row shows.
+  // slash is described and pinned like any other.
   test.each([
     ['an update of a slashed id the site has', 'swarm_updateFeed', { feedId: 'a/b', reference: REF }, { 'a/b': { identityId: 'app-scoped:a', owner: OWNER_A } }, 1, OWNER_A.toLowerCase()],
-    ['an entry of a slashed name', 'swarm_writeFeedEntry', { name: 'a/b', data: 'x' }, {}, 0, undefined],
-    ['an update with a bad reference of a feed the site lacks', 'swarm_updateFeed', { feedId: 'news', reference: '0x12' }, {}, 1, undefined],
-    ['an update with a bad reference of a feed the site has', 'swarm_updateFeed', { feedId: 'news', reference: '0x12' }, { news: { identityId: 'app-scoped:a', owner: OWNER_A } }, 1, OWNER_A.toLowerCase()],
-    ['an update with a bad reference of a feed whose publisher can\'t sign', 'swarm_updateFeed', { feedId: 'news', reference: '0x12' }, { news: { identityId: 'app-scoped:a', owner: null } }, 1, OWNER_A.toLowerCase()],
-  ])('%s: read %s times, its write pinned as it can be', async (_what, method, params, signers, reads, approvedOwner) => {
+  ])('%s: described %s times, its write pinned to the owner shown', async (_what, method, params, signers, reads, approvedOwner) => {
     const env = await setup({ rules: { ...RULES, feeds: false } });
     env.state.identities = identities('app-scoped:a');
     env.state.feedSigners = signers;
@@ -2278,26 +2523,53 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     expect(write.params.approved_owner).toBe(approvedOwner);
     env.core().respond(write.id, { error_typed: writeTyped({ code: -32602, message: 'refused', data: { reason: 'invalid_params' } }) });
     await asked;
-    // Read for the prompt and again under the lock.
+    // Described for the prompt and again under the lock.
     expect(env.state.feedSignerReads).toBe(reads * 2);
   });
 
-  // No such feed at the read, and still none under the lock: the core's own
-  // refusal, with nothing sent unpinned. One made while the prompt was open
-  // is asked about again.
+  // No such feed as the core describes the write (freedom-core #783): its
+  // own refusal before any prompt, with nothing written or sent.
   test.each([
     ['swarm_writeFeedEntry', { name: 'news', data: 'entry' }, 'Feed not found: news. Create it with createFeed first.'],
     ['swarm_updateFeed', { feedId: 'news', reference: REF }, 'Feed not found: news'],
-  ])('%s of a feed the site doesn\'t have: no publisher, then the missing feed, nothing sent', async (method, params, message) => {
+  ])('%s of a feed the site doesn\'t have: the core\'s refusal, with no prompt and nothing sent', async (method, params, message) => {
     const env = await setup({ rules: { ...RULES, feeds: false } });
     env.state.identities = identities('app-scoped:b');
+    env.state.feedGrant = false;
     const page = env.tab();
-    const asked = page.ask(method, params);
-    await until(() => env.prompts().length === 1, 'the prompt');
-    expect(env.prompts()[0].view.publisher).toBeNull();
-    env.decide(env.prompts()[0].handle, true, {});
-    expect(await asked).toEqual({ error: { code: -32602, message, data: { reason: 'feed_not_found' } } });
-    expect(methodsOf(env)).toEqual([]);
+    expect(await page.ask(method, params)).toEqual({ error: { code: -32602, message, data: { reason: 'feed_not_found' } } });
+    expect({
+      prompts: env.prompts().length,
+      reads: env.state.feedSignerReads,
+      sent: methodsOf(env),
+      feedGrants: env.state.feedGrants,
+    }).toEqual({ prompts: 0, reads: 1, sent: [], feedGrants: 0 });
+    // The page's params in the typed form, as its write would carry them.
+    expect(env.core().descriptions().map((d) => d.params.params)).toEqual([writePageParams(method, params).typed]);
+  });
+
+  // Whatever the core's description refuses is the page's answer, as the
+  // core gives it, in its order (the params', then the feed's): main reads
+  // none of it itself.
+  test.each([
+    ['an update whose reference the core refuses', 'swarm_updateFeed', { feedId: 'news', reference: '0x12' }, { code: -32602, message: 'reference must be a 64-character hex string', data: { reason: 'invalid_reference' } }],
+    ['an entry of a slashed name', 'swarm_writeFeedEntry', { name: 'a/b', data: 'x' }, { code: -32602, message: 'Feed name must not contain "/"', data: { reason: 'invalid_feed_name' } }],
+    ['an entry of no bytes', 'swarm_writeFeedEntry', { name: 'news', data: '' }, { code: -32602, message: 'A feed entry needs at least 1 byte of data', data: { reason: 'payload_too_large' } }],
+  ])("%s: the description's refusal, with no prompt and nothing sent", async (_what, method, params, refusal) => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.core().describeWrite = () => ({ error_typed: writeTyped(refusal) });
+    expect(await env.tab().ask(method, params)).toEqual({ error: refusal });
+    expect({ prompts: env.prompts().length, sent: methodsOf(env), steps: env.state.signerSteps }).toEqual({ prompts: 0, sent: [], steps: [] });
+  });
+
+  test('a write main could get no description of: refused, with no prompt and nothing sent', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.core().describeWrite = () => ({ fail: { code: 'not_moved', message: 'The stores have not moved yet' } });
+    const answer = await env.tab().ask('swarm_writeFeedEntry', { name: 'blog', data: 'entry' });
+    expect(answer).toEqual({ error: { code: -32603, message: 'The stores have not moved yet' } });
+    expect({ prompts: env.prompts().length, sent: methodsOf(env) }).toEqual({ prompts: 0, sent: [] });
   });
 
   test("a SOC whose picked identity's owner the prompt couldn't show: never sent unpinned", async () => {
@@ -2316,29 +2588,35 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     expect({ sent: methodsOf(env), steps: env.state.signerSteps }).toEqual({ sent: [], steps: [] });
   });
 
-  test('a feed made while its prompt was open: asked again, naming its publisher', async () => {
+  test("a feed gone while its prompt was open: the description's refusal under the lock, nothing changed or sent", async () => {
     const env = await setup({ rules: { ...RULES, feeds: false } });
     env.state.identities = identities('app-scoped:b');
+    env.state.feedGrant = false;
+    env.state.feedSigners = { news: { identityId: 'app-scoped:a', owner: OWNER_A } };
     const page = env.tab();
     const asked = page.ask('swarm_writeFeedEntry', { name: 'news', data: 'entry' });
     await until(() => env.prompts().length === 1, 'the prompt');
-    env.state.feedSigners = { news: { identityId: 'app-scoped:a', owner: OWNER_A } };
-    env.decide(env.prompts()[0].handle, true, {});
-    await until(() => env.prompts().length === 2, 'the prompt again');
-    expect(env.prompts()[1].view.publisher).toMatchObject({ id: 'app-scoped:a' });
-    env.decide(env.prompts()[1].handle, true, {});
-    const write = await env.swarmRequest();
-    expect(write.params.approved_owner).toBe(OWNER_A.toLowerCase());
-    env.core().respond(write.id, typedResult({ index: 0 }));
-    await asked;
+    expect(env.prompts()[0].view.publisher).toMatchObject({ id: 'app-scoped:a' });
+    env.state.feedSigners = {};
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
+    expect(await asked).toEqual({
+      error: { code: -32602, message: 'Feed not found: news. Create it with createFeed first.', data: { reason: 'feed_not_found' } },
+    });
+    expect({ sent: methodsOf(env), steps: env.state.signerSteps, feedGrants: env.state.feedGrants, rules: env.state.ruleGrants }).toEqual({
+      sent: [],
+      steps: [],
+      feedGrants: 0,
+      rules: [],
+    });
   });
 
-  // #756: a publisher whose key the core can't sign with (owner null): named,
-  // no "Always allow", and nothing approved once is sent for it.
+  // A publisher whose key the core can't sign with: the core's description
+  // refuses the write in its own words (#89's, `resolveSwarmSigner`'s),
+  // before any prompt, and nothing is sent or changed.
   test.each([
-    ['an Ethereum wallet identity', 'ethereum-wallet:0', "Ethereum wallet publisher identities aren't available. Choose another publisher identity."],
-    ['an identity with no key', 'app-scoped:a', "This feed's publisher identity can't sign, so nothing was written. Choose another publisher identity."],
-  ])('a fixed feed whose publisher is %s that can\'t sign: named, no "Always allow", and nothing sent', async (_what, identityId, message) => {
+    ['an Ethereum wallet identity', 'ethereum-wallet:0', ETHEREUM_WALLET],
+    ['an identity with no key', 'app-scoped:a', CANNOT_SIGN],
+  ])('a fixed feed whose publisher is %s that can\'t sign: the core\'s refusal, with no prompt and nothing sent', async (_what, identityId, message) => {
     const env = await setup({ rules: { ...RULES, feeds: false } });
     env.state.identities = {
       activeIdentityId: 'app-scoped:b',
@@ -2349,13 +2627,8 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     };
     env.state.feedSigners = { blog: { identityId, owner: null } };
     const page = env.tab();
-    const asked = page.ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
-    await until(() => env.prompts().length === 1, 'the prompt');
-    expect(env.prompts()[0].view.publisher).toMatchObject({ id: identityId, unavailable: true });
-    expect(await env.decide(env.prompts()[0].handle, true, { alwaysAllow: true })).toMatchObject({ ok: false });
-    env.decide(env.prompts()[0].handle, true, {});
-    expect(await asked).toEqual({ error: { code: -32603, message } });
-    expect({ sent: methodsOf(env), steps: env.state.signerSteps }).toEqual({ sent: [], steps: [] });
+    expect(await page.ask('swarm_updateFeed', { feedId: 'blog', reference: REF })).toEqual({ error: { code: -32603, message } });
+    expect({ prompts: env.prompts().length, sent: methodsOf(env), steps: env.state.signerSteps }).toEqual({ prompts: 0, sent: [], steps: [] });
   });
 
   test("a fixed feed whose signing identity's owner changed while the prompt was open (another seed): asked again, nothing written", async () => {
@@ -2404,6 +2677,221 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     expect(write.params.approved_owner).toBe(OWNER_A.toLowerCase());
     env.core().respond(write.id, typedResult({ feedId: 'blog', reference: REF }));
     await asked;
+  });
+
+  // Codex on freedom-core #787 (A1): the request a feed prompt would send
+  // carries the owner it shows (`approved_owner`), so the description
+  // measures that request with one at its width. An entry that fits one
+  // frame without the owner but not with it is refused before the prompt:
+  // nothing asked, granted or described. Two bytes under with the owner,
+  // it is described and asked.
+  test.each([
+    ['past one frame only with its owner', 60, false],
+    ['two bytes under one frame with its owner', -2, true],
+  ])('an entry %s: %s', async (_what, over, fits) => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.state.feedGrant = false;
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
+    const page = env.tab();
+    const pageContext = { origin: KEY, top_origin: KEY, frame: 1000 + page.guest.id, navigation: page.navigation, agent: false };
+    const OWNER = `0x${'0'.repeat(40)}`;
+    const paramsOf = (note) => ({ name: 'blog', data: 'entry', note });
+    const framed = (id, note, owner) =>
+      Buffer.byteLength(
+        JSON.stringify({
+          type: 'request',
+          id,
+          method: 'swarm.request',
+          params: {
+            method: { string: 'swarm_writeFeedEntry' },
+            params: writePageParams('swarm_writeFeedEntry', paramsOf(note)).typed,
+            approval: 'user',
+            ...(owner ? { approved_owner: OWNER } : {}),
+            deadline_ms: methodRow('swarm', 'swarm_writeFeedEntry').timeoutMs,
+          },
+          context: { caller: 'page', page: pageContext },
+        })
+      );
+    // Measured at an ID two past the next, the params check's and the
+    // description's: with the owner, `over` bytes past one frame.
+    const id = env.client.current.nextId + 2;
+    const note = 'k'.repeat(MAX_PAYLOAD + over - framed(id, '', true));
+    expect(framed(id, note, true)).toBe(MAX_PAYLOAD + over);
+    expect(framed(env.client.current.nextId, note, false)).toBeLessThan(MAX_PAYLOAD);
+    const params = paramsOf(note);
+    const { ticket } = await page.reserve('swarm_writeFeedEntry', params);
+    const asked = page.ask('swarm_writeFeedEntry', params, ticket);
+    if (!fits) {
+      expect(await asked).toEqual({ error: { code: -32603, message: 'Request too large' } });
+      expect({
+        prompts: env.prompts().length,
+        checks: env.core().checks().length,
+        descriptions: env.core().descriptions().length,
+        feedGrants: env.state.feedGrants,
+        sent: methodsOf(env),
+      }).toEqual({ prompts: 0, checks: 1, descriptions: 0, feedGrants: 0, sent: [] });
+      return;
+    }
+    await until(() => env.prompts().length === 1, 'the feed prompt');
+    expect(env.core().descriptions()).toHaveLength(1);
+    env.decide(env.prompts()[0].handle, false);
+    expect((await asked).error).toMatchObject({ code: 4001 });
+  }, 30_000);
+
+  // Codex on #1664 (A1): a site disconnected while a fixed feed's write
+  // is described is refused, never asked.
+  test('a site disconnected while a fixed feed\'s write is described: refused, with no prompt and nothing written', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.core().describeWrite = () => undefined;
+    const asked = env.tab().ask('swarm_writeFeedEntry', { name: 'blog', data: 'entry' });
+    await until(() => env.core().descriptions().length === 1, 'the description');
+    env.state.grants.delete(KEY);
+    env.core().respond(env.core().descriptions()[0].id, typedResult({ identityId: 'app-scoped:a', owner: OWNER_A }));
+    expect(await asked).toEqual({
+      error: { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_connected' } },
+    });
+    expect({ prompts: env.prompts().length, sent: methodsOf(env), steps: env.state.signerSteps, feedGrants: env.state.feedGrants }).toEqual({
+      prompts: 0,
+      sent: [],
+      steps: [],
+      feedGrants: 0,
+    });
+  });
+
+  // Codex on freedom-core #787 (B2): the description measures the request
+  // at the ID the client would give one now, not the ID the approved write
+  // gets. An entry that fits one frame exactly at its description's ID is
+  // asked and, approved, sent, where its own ID has as many digits; where
+  // it gains one (99 to 100), the approved write is refused as too large
+  // when it is sent, after its prompt wrote the feed grant: the limit the
+  // measure leaves, as the params check's (freedom-browser #1651).
+  test.each([
+    ['its ID as wide', 95, true],
+    ['its ID a digit wider (99 to 100)', 97, false],
+  ])('an entry that fits one frame exactly as described, approved with %s', async (_what, start, sent) => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.state.feedGrant = false;
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
+    const page = env.tab();
+    const pageContext = { origin: KEY, top_origin: KEY, frame: 1000 + page.guest.id, navigation: page.navigation, agent: false };
+    const paramsOf = (note) => ({ name: 'blog', data: 'entry', note });
+    const framed = (id, note) =>
+      Buffer.byteLength(
+        JSON.stringify({
+          type: 'request',
+          id,
+          method: 'swarm.request',
+          params: {
+            method: { string: 'swarm_writeFeedEntry' },
+            params: writePageParams('swarm_writeFeedEntry', paramsOf(note)).typed,
+            approval: 'user',
+            approved_owner: OWNER_A.toLowerCase(),
+            deadline_ms: methodRow('swarm', 'swarm_writeFeedEntry').timeoutMs,
+          },
+          context: { caller: 'page', page: pageContext },
+        })
+      );
+    // The params check takes `start`, the description `start + 1` (and
+    // measures there), the one under the lock `start + 2`, the write
+    // `start + 3`.
+    env.client.current.nextId = start;
+    const note = 'k'.repeat(MAX_PAYLOAD - framed(start + 1, ''));
+    expect(framed(start + 1, note)).toBe(MAX_PAYLOAD);
+    expect(framed(start + 3, note)).toBe(sent ? MAX_PAYLOAD : MAX_PAYLOAD + 1);
+    const params = paramsOf(note);
+    const { ticket } = await page.reserve('swarm_writeFeedEntry', params);
+    const asked = page.ask('swarm_writeFeedEntry', params, ticket);
+    await until(() => env.prompts().length === 1, 'the feed prompt');
+    env.decide(env.prompts()[0].handle, true, {});
+    if (sent) {
+      const write = await env.swarmRequest();
+      expect({ id: write.id, owner: write.params.approved_owner }).toEqual({ id: start + 3, owner: OWNER_A.toLowerCase() });
+      env.core().respond(write.id, typedResult({ index: 0 }));
+      expect(await asked).toEqual({ result: { index: 0 } });
+    } else {
+      expect(await asked).toEqual({ error: { code: -32603, message: 'Request too large' } });
+      expect(methodsOf(env)).toEqual([]);
+    }
+    // The prompt's feed grant, written either way.
+    expect(env.state.feedGrants).toBe(1);
+  }, 30_000);
+
+  // Codex on freedom-core #787 (A2): a lock the description meets is
+  // unlocked once, on main's prompt, which asks nothing where another window
+  // has unlocked the vault since, and the write is described again; a
+  // publisher read again for a mismatch doesn't use that retry up. Both of
+  // the core's lock refusals (fc-swarm-provider's writes.rs `owner`) are
+  // read so.
+  test.each([
+    ['the Bee wallet\'s', 'Vault is locked'],
+    ['a publisher key\'s', 'Vault must be unlocked to derive publisher keys'],
+  ])("%s lock refusal, the vault unlocked by another window meanwhile: described again, then asked", async (_what, message) => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
+    const base = env.core().describeWrite;
+    let described = 0;
+    env.core().describeWrite = (body) => {
+      described += 1;
+      return described === 1 ? { error_typed: writeTyped({ code: -32603, message }) } : base(body);
+    };
+    const asked = env.tab().ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
+    await until(() => env.prompts().length === 1, 'the feed prompt');
+    expect(env.prompts().map((p) => p.kind)).toEqual(['swarm.feed']);
+    expect(env.state.unlocks).toBe(0);
+    env.decide(env.prompts()[0].handle, true, {});
+    const write = await env.swarmRequest();
+    expect(write.params.approved_owner).toBe(OWNER_A.toLowerCase());
+    env.core().respond(write.id, typedResult({ feedId: 'blog', reference: REF }));
+    await asked;
+    // The lock's, again before the prompt, and under the lock after it.
+    expect(described).toBe(3);
+  });
+
+  test('a lock refusal after a publisher read again for a mismatch: still unlocked and described again', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    const base = env.core().describeWrite;
+    let described = 0;
+    env.core().describeWrite = (body) => {
+      described += 1;
+      // A mismatch with the identities, then the vault locked as it is read
+      // again, then the publisher.
+      if (described === 1) return typedResult({ identityId: 'app-scoped:a', owner: OWNER_C });
+      if (described === 2) {
+        env.state.unlocked = false;
+        return { error_typed: writeTyped({ code: -32603, message: 'Vault must be unlocked to derive publisher keys' }) };
+      }
+      env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
+      return base(body);
+    };
+    const asked = env.tab().ask('swarm_writeFeedEntry', { name: 'blog', data: 'entry' });
+    await until(() => env.prompts().length === 1, 'the unlock');
+    expect(env.prompts()[0].kind).toBe('vault.unlock');
+    env.decide(env.prompts()[0].handle, true, { password: 'pw' });
+    await until(() => env.prompts().length === 2, 'the feed prompt');
+    expect(env.prompts()[1].view.publisher).toMatchObject({ id: 'app-scoped:a', owner: OWNER_A });
+    env.decide(env.prompts()[1].handle, true, {});
+    const write = await env.swarmRequest();
+    expect(write.params.approved_owner).toBe(OWNER_A.toLowerCase());
+    env.core().respond(write.id, typedResult({ index: 0 }));
+    await asked;
+  });
+
+  test('a lock refusal met twice: the core\'s refusal, with one unlock and nothing sent', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    const LOCKED = { code: -32603, message: 'Vault is locked' };
+    env.core().describeWrite = () => ({ error_typed: writeTyped(LOCKED) });
+    expect(await env.tab().ask('swarm_updateFeed', { feedId: 'blog', reference: REF })).toEqual({ error: LOCKED });
+    expect({ prompts: env.prompts().length, descriptions: env.core().descriptions().length, sent: methodsOf(env) }).toEqual({
+      prompts: 0,
+      descriptions: 2,
+      sent: [],
+    });
   });
 
   // #756: a write the user approved that the core refuses `signer_changed`
@@ -2849,10 +3337,10 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
 // freedom-cored 0.50.0 (freedom-core #744, deviation `feed-other-owner`): the
 // core refuses every update and entry of a feed whose record names another
 // owner than the key its writes sign with, `-32602` with
-// `feed_owner_changed`, whoever approves it. `getFeedSigningIdentity` names
-// the record's owner too (`storedOwner`), so main refuses such a write in the
-// core's words without asking, and never asks or sends again after the
-// core's refusal.
+// `feed_owner_changed`, whoever approves it. The core's description of the
+// write gives that refusal (freedom-core #783), so main refuses such a write
+// in the core's words without asking, and never asks or sends again after
+// the core's refusal.
 describe("another wallet's feed (freedom-cored 0.50.0, freedom-core #744)", () => {
   const OWNER_A = '0xAaaAAaaaaAaaaAAaaaaAaaaaAAaaaAaAAaaAaAaA';
   const OWNER_B = `0x${'bb'.repeat(20)}`;
@@ -2913,9 +3401,10 @@ describe("another wallet's feed (freedom-cored 0.50.0, freedom-core #744)", () =
   });
 
   // A write the core refuses before it looks the feed up (feed_write.rs's
-  // `update` and `entry`, in their order) gets that refusal, after the
-  // prompt as before: an update's reference, and an entry's data, its size
-  // and its index.
+  // `update` and `entry`, in their order) gets that refusal from the core's
+  // description, before any prompt, not another wallet's: an update's
+  // reference, and an entry's data, its size and its index. Main reads
+  // none of them itself (freedom-core #783).
   const MiB = 1024 * 1024;
   test.each([
     [
@@ -2960,13 +3449,13 @@ describe("another wallet's feed (freedom-cored 0.50.0, freedom-core #744)", () =
     const big = params.data instanceof Uint8Array;
     const ticket = big ? (await page.reserve(method, params)).ticket : undefined;
     if (big) expect(ticket).toMatch(/^[0-9a-f]{64}$/);
-    const asked = page.ask(method, params, ticket);
-    await until(() => env.prompts().length === 1, 'the prompt');
-    env.decide(env.prompts()[0].handle, true, {});
-    const write = await env.swarmRequest();
-    env.core().respond(write.id, { error_typed: writeTyped(refusal) });
-    expect(await asked).toEqual({ error: refusal });
-    expect(methodsOf(env)).toEqual([method]);
+    // The core's description: the params' refusal, as its write gives it.
+    env.core().describeWrite = () => ({ error_typed: writeTyped(refusal) });
+    expect(await page.ask(method, params, ticket)).toEqual({ error: refusal });
+    expect({ prompts: env.prompts().length, sent: methodsOf(env) }).toEqual({ prompts: 0, sent: [] });
+    // The description carried the page's params as the write would, a large
+    // entry's bytes as a part's descriptor.
+    expect(env.core().descriptions().map((d) => d.params.method.string)).toEqual([method]);
   }, 30_000);
 
   test.each([

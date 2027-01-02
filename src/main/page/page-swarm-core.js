@@ -71,6 +71,13 @@
  *     signal, with no `approval`; its parent takes the `swarm.describe` row
  *     with the add's params. `swarm_addBatch` and `swarm_signIn` always
  *     carry their `approval` (the core refuses either without one).
+ *   - **A write's description** (freedom-core #783, design 0015's amendment
+ *     "A feed write's publisher before its prompt"): `swarm.describe` of a
+ *     `swarm_updateFeed` or `swarm_writeFeedEntry` (the write's refusal
+ *     before any node call, or the publisher it signs with) and of a
+ *     `swarm_signIn` (its params' refusal, or when its expiry brings it),
+ *     sent as the params check is, as a call of its own with no parent
+ *     (`describeWrite`).
  */
 
 const defaultLog = require('../logger');
@@ -132,6 +139,16 @@ const VAULT_TIMER_METHODS = new Set([
   // The storage sign-in the vault signs with the Bee wallet (#1416).
   'swarm_signIn',
 ]);
+
+// The writes the core describes before main's prompt (freedom-core #783):
+// a fixed feed's update and entry, and a sign-in.
+const DESCRIBED_WRITES = new Set(['swarm_updateFeed', 'swarm_writeFeedEntry', 'swarm_signIn']);
+// Of those, the ones whose request main sends, once the user approved it,
+// with the owner the prompt showed (`approved_owner`, freedom-core #756).
+const PINNED_WRITES = new Set(['swarm_updateFeed', 'swarm_writeFeedEntry']);
+// An `approved_owner` at its width (`0x` and 40 hex digits): what a
+// user-approved pinned write carries, measured before the prompt.
+const OWNER_WIDTH = `0x${'0'.repeat(40)}`;
 
 // The methods whose request is only ever main's after its prompt or the
 // site's rule (#1416): never sent without how main approved it, which the
@@ -351,8 +368,8 @@ function createSwarmCoreExecute(deps = {}) {
    * where the request can't carry them, which `send` answers
    * INVALID_PARAMS.
    */
-  function encodeRequest(method, params, describe) {
-    const encoded = writePageParams(method, params);
+  function encodeRequest(method, params, describe, { lengthsOnly = false } = {}) {
+    const encoded = writePageParams(method, params, { lengthsOnly });
     const capture = captureOf(describe ? DESCRIBE : method, encoded);
     return { encoded, capture };
   }
@@ -529,45 +546,112 @@ function createSwarmCoreExecute(deps = {}) {
    * `check` member past an unapproved request's size) can't be made: the
    * request decides.
    */
-  execute.checkParams = async function checkParams(method, params, key, { context = null, approved = true } = {}) {
-    if (!context?.requester) return null;
-    if (bindingOf(context.requester) === false) return error(NO_ADDRESS).error;
+  /**
+   * A `swarm.describe` of a page's request sent as a call of its own (the
+   * params check's, `check`, and a write's description): the request's
+   * typed params exactly as `swarm.request` would carry them, bytes past
+   * the inline bound as part descriptors, with its page, deadline and
+   * cancel; no parent and no part (the core asks for none). Resolves `{
+   * reply }`, the core's answer as it came; `{ refused }`, the request's
+   * own answer for one main couldn't send (NOT_RUNNING, NO_ADDRESS,
+   * INVALID_PARAMS, TOO_LARGE with the approval it goes with, and with
+   * `pinned` an `approved_owner` at its width, or the client's failure);
+   * `{ unasked }` for a describe past its frame where the request fits; or
+   * `{ failed, written }`, the client's error, and whether the call was
+   * written.
+   */
+  async function askDescribe(method, params, context, { approved, pinned = false, check }) {
+    if (bindingOf(context.requester) === false) return { refused: error(NO_ADDRESS).error };
     const client = read(coreClient);
-    if (!client || !read(swarmShell)) return error(NOT_RUNNING).error;
+    if (!client || !read(swarmShell)) return { refused: error(NOT_RUNNING).error };
+    // The params as the request would carry them. The core reads no part of a
+    // check or a description, so a string part is measured by its length
+    // alone, and a large string entry's bytes are copied once, for its
+    // request. Bytes are views and copy nothing. A `{ type: 'Buffer', data }`
+    // is converted here too (a copy, reported), so its errors come before any
+    // prompt. The inline bytes (64 KiB each, 256 KiB in all) are written, and
+    // that copy reported.
     let typed;
+    let copies;
     try {
-      ({ typed } = encodeRequest(method, params, false).encoded);
+      ({ typed, copies } = encodeRequest(method, params, false, { lengthsOnly: true }).encoded);
     } catch {
-      return error(INVALID_PARAMS).error;
+      return { refused: error(INVALID_PARAMS).error };
     }
+    if (copies > 0) context.copied?.('typed-data');
     const deadlineMs = methodRow('swarm', method)?.timeoutMs ?? null;
     const requestContext = { caller: 'page', page: pageContextOf(context) };
     const sent = { method: { string: method }, params: typed };
     if (approved) sent.approval = 'user';
+    if (approved && pinned) sent.approved_owner = OWNER_WIDTH;
     if (deadlineMs !== null) sent.deadline_ms = deadlineMs;
-    if (!client.fitsOneFrame(METHOD, sent, requestContext)) return error(TOO_LARGE).error;
-    const body = { method: { string: method }, params: typed, check: 'params' };
+    if (!client.fitsOneFrame(METHOD, sent, requestContext)) return { refused: error(TOO_LARGE).error };
+    const body = { method: { string: method }, params: typed };
+    if (check) body.check = 'params';
     if (deadlineMs !== null) body.deadline_ms = deadlineMs;
-    if (!client.fitsOneFrame(DESCRIBE, body, requestContext)) return null;
+    if (!client.fitsOneFrame(DESCRIBE, body, requestContext)) return { unasked: true };
     let written = false;
-    let reply;
     try {
-      reply = await client.request(DESCRIBE, body, requestContext, {
+      const reply = await client.request(DESCRIBE, body, requestContext, {
         watchdogMs: watchdogMs(DESCRIBE, deadlineMs ?? undefined),
         signal: context.signal,
         onSent: () => {
           written = true;
         },
       });
+      return { reply };
     } catch (err) {
-      if (written && CHECK_NOT_MADE.has(err?.code)) return null;
-      return failure(err).error;
+      return { failed: err, written };
     }
+  }
+
+  execute.checkParams = async function checkParams(method, params, key, { context = null, approved = true } = {}) {
+    if (!context?.requester) return null;
+    const asked = await askDescribe(method, params, context, { approved, check: true });
+    if (asked.refused) return asked.refused;
+    if (asked.unasked) return null;
+    if (asked.failed) {
+      if (asked.written && CHECK_NOT_MADE.has(asked.failed?.code)) return null;
+      return failure(asked.failed).error;
+    }
+    const { reply } = asked;
     if (!isPlainObject(reply) || !Object.hasOwn(reply, 'error_typed') || Object.keys(reply).length !== 1) return null;
     const answer = pageAnswer(reply);
     const refusal = answer.error;
     if (!refusal || (refusal.code === NO_ANSWER.code && refusal.message === NO_ANSWER.message)) return null;
     return refusal;
+  };
+
+  /**
+   * The core's description of a page's write before main's prompt
+   * (freedom-core #783, design 0015's amendment "A feed write's publisher
+   * before its prompt": `swarm.describe { method, params, deadline_ms }`),
+   * for the methods it describes so (`DESCRIBED_WRITES`), as a call of its
+   * own (`askDescribe`). Answers the core's `{ result }` (an update's or
+   * entry's `{ identityId, owner }`, a sign-in's `{ expiry }`) or `{ error
+   * }`, the write's own refusal; or main's `{ error }` for a description
+   * it couldn't get: the request's own answer for one it couldn't send,
+   * the client's failure (a protocol error among them) for one the core
+   * didn't answer. Main asks nothing without it. It is asked before the
+   * user's prompt, so the request it measures against one frame is the one
+   * that prompt would send: with the user's approval, and for an update or
+   * entry the owner it shows (`approved_owner`, at its width). A request
+   * the site's rule answers is sent with `approval: "auto"` (as wide as
+   * "user") and no owner, as the params check measured it.
+   *
+   * The measure is the client's own, at the ID it would give a request
+   * now (as the params check's, freedom-browser #1651), not the one the
+   * write gets once approved: a write within a byte or so of one frame
+   * whose ID gains a digit meanwhile (99 to 100) is still refused as too
+   * large when it is sent, after its prompt and what that prompt wrote.
+   */
+  execute.describeWrite = async function describeWrite(method, params, key, { context = null } = {}) {
+    if (!DESCRIBED_WRITES.has(method) || !context?.requester) return error(UNAPPROVED);
+    const asked = await askDescribe(method, params, context, { approved: true, pinned: PINNED_WRITES.has(method), check: false });
+    if (asked.refused) return { error: asked.refused };
+    if (asked.unasked) return error(TOO_LARGE);
+    if (asked.failed) return failure(asked.failed);
+    return pageAnswer(asked.reply);
   };
 
   return execute;
@@ -587,6 +671,7 @@ function swarmCoreDependencies(deps = {}) {
     execute,
     describeAddBatch: (params, key, request) => execute.describe('swarm_addBatch', params, key, request),
     checkParams: (method, params, key, request) => execute.checkParams(method, params, key, request),
+    describeWrite: (method, params, key, request) => execute.describeWrite(method, params, key, request),
     endDocumentSubscriptions: (document) => subscriptions().cancelByDocument(document),
     endDocumentSubscription: (document, subscriptionId) => {
       try {

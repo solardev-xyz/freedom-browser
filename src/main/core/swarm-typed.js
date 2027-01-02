@@ -411,20 +411,36 @@ const base64Of = (view) => Buffer.from(view.buffer, view.byteOffset, view.byteLe
  * (a symbol, a function) or one that holds itself; page-requests' walk
  * lets neither through.
  *
+ * With `lengthsOnly`, for a call that carries the params but whose core
+ * reads no part (the params check, a write's description): the same typed
+ * params, but a string's part is only its UTF-8 length (`{ byteLength }`,
+ * `Buffer.byteLength`, nothing copied), which is exact and whose writing
+ * can't fail. Every other value is written as ever: bytes are already
+ * views, copied by nothing, and a `{ type: 'Buffer', data }` is converted,
+ * so what the conversion refuses is refused here too.
+ *
  * @param {string} method
  * @param {*} params - as the page sent them
- * @returns {{ typed: object, parts: Map<number, Uint8Array>, copies: number }}
- *   the typed params; each part's bytes by its number; and how many of
- *   those bytes main copied to make them (a string's UTF-8, a
- *   `{ type: 'Buffer', data }`), the inline ones included
+ * @param {{ lengthsOnly?: boolean }} [options]
+ * @returns {{ typed: object, parts: Map<number, Uint8Array|{byteLength: number}>, copies: number }}
+ *   the typed params; each part's bytes (or, `lengthsOnly`, its length) by
+ *   its number; and how many of those bytes main copied to make them (a
+ *   string's UTF-8, a `{ type: 'Buffer', data }`), the inline ones included
  */
-function writePageParams(method, params) {
+function writePageParams(method, params, { lengthsOnly = false } = {}) {
   const parts = new Map();
   const state = { inline: 0, copies: 0 };
   const holding = new Set();
   const write = (value, path) => {
     const reads = dataAt(method, path);
     if (reads && (reads === 'data' || typeof value !== 'string')) {
+      const length = lengthsOnly && typeof value === 'string' ? dataLength(value) : null;
+      if (length !== null && !(length <= INLINE_BYTES && state.inline + length <= INLINE_TOTAL)) {
+        // A string's part by its UTF-8 length alone, measured without a copy.
+        const part = parts.size;
+        parts.set(part, { byteLength: length });
+        return { string_bytes: length, part };
+      }
       const bytes = dataBytes(value);
       if (bytes) {
         const length = bytes.view.byteLength;

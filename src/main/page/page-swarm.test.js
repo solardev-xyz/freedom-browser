@@ -627,6 +627,9 @@ describe("a sign-in's expiry that passes while its approval is being written", (
       execute,
       // The params check is the core's: this suite's requests answer without one.
       checkParams: async () => null,
+      // The core's description of the sign-in (freedom-core #783): its
+      // request's refusal from the expiry on.
+      describeWrite: async () => ({ result: { expiry: { ms: expiry, refusal: PAST } } }),
       guestContents: () => ({ isDestroyed: () => false }),
       inCustody: () => false,
     });
