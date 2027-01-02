@@ -233,9 +233,6 @@ function builtSafeTxView(safeTx) {
  * @param {object} [deps.accounts] - wallet/account-resolve.js, or a fake of it
  * @param {(chainId: number) => string|null} deps.chainName
  * @param {(chainId: number) => string|null} deps.nativeSymbol
- * @param {(chainId: number) => number|null} [deps.nativeDecimals] the
- *   decimals of the chain's native currency in main's token snapshot, which
- *   the panel formats native amounts with (18 when main has none)
  * @param {(listener: Function) => Function} [deps.onTokensChanged] main's
  *   token snapshot's changes (token-registry.js): `listener` after each,
  *   until the function returned is called
@@ -254,7 +251,6 @@ function createWalletApprovals({
   chromeWindowOf,
   chainName = () => null,
   nativeSymbol = () => null,
-  nativeDecimals = () => null,
   onTokensChanged = () => () => {},
   checkFees,
   checkAtApproval,
@@ -357,7 +353,6 @@ function createWalletApprovals({
   function chainOf(chainId) {
     let name;
     let symbol;
-    let decimals;
     try {
       name = chainName(chainId) || null;
     } catch {
@@ -368,15 +363,7 @@ function createWalletApprovals({
     } catch {
       symbol = null;
     }
-    // The native currency's decimals as the wallet has them now (a custom
-    // chain's may be 6): the panel formats the value and fee with them
-    // (Codex on freedom-browser #1663, B8).
-    try {
-      decimals = nativeDecimals(chainId);
-    } catch {
-      decimals = null;
-    }
-    return { id: chainId, name, symbol: symbol || 'ETH', decimals: Number.isInteger(decimals) ? decimals : 18 };
+    return { id: chainId, name, symbol: symbol || 'ETH' };
   }
 
   // An asset as main's token list has it, for amounts in whole units.
@@ -1184,7 +1171,6 @@ function getWalletApprovals() {
         const symbol = registry()?.[chainId]?.nativeSymbol;
         return typeof symbol === 'string' ? symbol : null;
       },
-      nativeDecimals: (chainId) => require('../token-registry').nativeDecimals(chainId),
       onTokensChanged: (listener) => require('../token-registry').onTokensChanged(listener),
       checkFees: (tx) => fees.checkFees(tx),
       checkAtApproval: (tx, options) => fees.checkAtApproval(tx, options),

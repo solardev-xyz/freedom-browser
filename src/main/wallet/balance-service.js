@@ -6,7 +6,7 @@
  * Dynamically fetches balances for all tokens registered in the chain registry.
  */
 
-const { formatUnits, Interface } = require('ethers');
+const { formatEther, formatUnits, Interface } = require('ethers');
 const chainData = require('../networks/chain-data');
 const { getTokens, getToken, onTokensChanged } = require('../token-registry');
 const { isChainAvailable } = require('../networks/network-registry');
@@ -32,10 +32,9 @@ const cacheKeyOf = (address) => `all:${address.toLowerCase()}`;
 const generationOf = (key) => `${allBalancesGeneration}:${balanceGenerations.get(key) ?? 0}`;
 
 /**
- * Get native token balance for an address on a chain, formatted with the
- * decimals of the chain's native currency as the wallet has it (`tokenInfo`:
- * a custom chain's may be 6), never an assumed 18 (Codex on
- * freedom-browser #1663, B8).
+ * Get native token balance for an address on a chain. Formatted with 18
+ * decimals, as every native amount in the wallet is (a custom chain's other
+ * decimals are freedom-browser #1665).
  */
 async function getNativeBalance(address, chainId, tokenInfo) {
   try {
@@ -44,7 +43,7 @@ async function getNativeBalance(address, chainId, tokenInfo) {
 
     return {
       raw: balance.toString(),
-      formatted: formatUnits(balance, tokenInfo.decimals),
+      formatted: formatEther(balance),
       symbol: tokenInfo.symbol,
       decimals: tokenInfo.decimals,
     };
@@ -241,12 +240,11 @@ onTokensChanged(() => clearBalanceCache());
 /**
  * `balances` as the wallet's tokens have them now: an entry for a token the
  * wallet no longer has is left out, and every other is formatted again
- * from its raw units with the decimals the token has now, the decimals the
- * Send form computes amounts with; one with no raw units to format is left
- * out. A stored `formatted` is never trusted: one persisted by a build that
- * formatted a native balance with 18 decimals reads right too (Codex on
- * freedom-browser #1663, B8). For every answer that leaves main, fresh,
- * cached or persisted (freedom-core #784).
+ * from its raw units, an ERC-20's with the decimals the token has now (the
+ * decimals the Send form computes amounts with), a native currency's with
+ * 18, as `getNativeBalance` formats it; one with no raw units to format is
+ * left out. For every answer that leaves main, fresh, cached or persisted
+ * (freedom-core #784).
  */
 function withCurrentMetadata(balances) {
   if (!balances || typeof balances !== 'object') return balances;
@@ -260,9 +258,10 @@ function withCurrentMetadata(balances) {
     // A token the wallet no longer has.
     if (!token) continue;
     if (typeof entry.raw !== 'string' || !/^\d+$/.test(entry.raw)) continue;
+    const raw = BigInt(entry.raw);
     out[key] = {
       ...entry,
-      formatted: formatUnits(BigInt(entry.raw), token.decimals),
+      formatted: token.address ? formatUnits(raw, token.decimals) : formatEther(raw),
       decimals: token.decimals,
       symbol: token.symbol,
     };

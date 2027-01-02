@@ -1803,6 +1803,52 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.electronAPI.x402Approve).toHaveBeenCalledTimes(1);
   });
 
+  // Codex on freedom-browser #1663, C3: Pay stays off until a reread's
+  // unlock check is done, and an older read's unlock state, answering last,
+  // never overrides the newer read's: unlocked then, locked now, the card
+  // stays locked.
+  test("a reread keeps Pay off through its unlock check; an older read's unlocked state changes nothing", async () => {
+    const ctx = await loadDappX402();
+    const listeners = {};
+    for (const [event, handler] of window.addEventListener.mock.calls) listeners[event] = handler;
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    const pay = ctx.elements['x402-approval-approve'];
+    const unlock = ctx.elements['x402-approval-unlock'];
+    expect(pay.disabled).toBe(false);
+    const details = [];
+    ctx.electronAPI.x402GetDetails.mockImplementation(() => new Promise((resolve) => details.push(resolve)));
+    const statuses = [];
+    window.identity.getStatus.mockImplementation(() => new Promise((resolve) => statuses.push(resolve)));
+    const answer = { success: true, detectionId: 'event-det', url: 'https://pay.example/article', accepts: [createAccept()], initialSelectionIndex: 0 };
+    // The first read answers, and waits on its unlock check: Pay stays off.
+    listeners['tokens:changed']({ detail: { version: 9 } });
+    await flushMicrotasks();
+    details[0](answer);
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(statuses).toHaveLength(1);
+    expect(pay.disabled).toBe(true);
+    // A second read, whose unlock check finds the vault locked.
+    listeners['tokens:changed']({ detail: { version: 10 } });
+    await flushMicrotasks();
+    details[1](answer);
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(statuses).toHaveLength(2);
+    statuses[1]({ isUnlocked: false });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(unlock.classList.contains('hidden')).toBe(false);
+    expect(pay.disabled).toBe(true);
+    // The first read's check answers last, unlocked: nothing of it applies.
+    statuses[0]({ isUnlocked: true });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(unlock.classList.contains('hidden')).toBe(false);
+    expect(pay.disabled).toBe(true);
+  });
+
   test("main's refusal of a changed token reads the card again, with nothing asked", async () => {
     const ctx = await loadDappX402();
     await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });

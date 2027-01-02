@@ -603,7 +603,7 @@ describe('main\'s views', () => {
     const data = `0xa9059cbb${'0'.repeat(24)}${TO.slice(2)}${(5n * 10n ** 18n).toString(16).padStart(64, '0')}`;
     const view = await env.approvals.viewOf('wallet-send', 0, { ...SEND, value: '0', data }, { verdict: BELOW, askAgain: false });
     expect(view.account).toEqual({ index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' });
-    expect(view.chain).toEqual({ id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 });
+    expect(view.chain).toEqual({ id: 100, name: 'Gnosis Chain', symbol: 'xDAI' });
     expect(view.transfer).toEqual({ token: TO, recipient: TO.toLowerCase(), amount: '5000000000000000000' });
     expect(view.fee).toEqual({ gasLimit: '21000', maxFeePerGas: '1000000000', maxPriorityFeePerGas: '1000000' });
     const intent = await env.approvals.viewOf('intent-close', null, PAYLOADS['intent-close'][1], { verdict: null, askAgain: false });
@@ -687,7 +687,7 @@ describe("the core's executor fee (SAFE-3)", () => {
     expect(prompt.kind).toBe('wallet.executor_send');
     expect(prompt.view).toEqual({
       account: { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
       tx: { to: SAFE_ADDRESS, value: '0', data: '0x' },
       fee: null,
       // The verdict's own fields: the core's at-approval flag isn't shown.
@@ -830,7 +830,7 @@ describe('x402\'s payment asks in the window\'s panel', () => {
       site: 'https://pay.example',
       url: PAYMENT.url,
       payment: { scheme: 'exact', network: 'eip155:8453', asset: USDC, amount: '2500000', payTo: TO },
-      chain: { id: 8453, name: 'Base', symbol: 'ETH', decimals: 18 },
+      chain: { id: 8453, name: 'Base', symbol: 'ETH' },
       token: { symbol: 'USDC', decimals: 6 },
       grant: null,
     });
@@ -921,7 +921,7 @@ describe('a Safe activation (SAFE-3)', () => {
     expect(prompt.kind).toBe('wallet.safe_activate');
     expect(prompt.view).toEqual({
       account: { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
       safe: SAFE_ADDRESS,
       fee: FEE,
       feeCheck: null,
@@ -1009,7 +1009,7 @@ describe("an account's removal", () => {
       recovery: 'safe',
       path: null,
       safe: {
-        chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
+        chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
         owners: [
           { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
           { index: 1, name: 'Ledger', address: TO, type: 'ledger' },
@@ -1169,7 +1169,7 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     expect(prompt.view).toEqual({
       action: 'buy',
       wallet: NODE_WALLET,
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
       cost: '420000000000000000',
       reserve: '15000000000000000',
       fundsReceived: false,
@@ -1411,19 +1411,4 @@ describe("an amount's token, checked before the prompt, while it is up and right
     // Before the prompt, and last before the mint.
     expect(order).toEqual(['current', 'current', 'mint']);
   });
-});
-
-// Codex on freedom-browser #1663, B8: a native amount is shown with the
-// chain's native decimals as main's token snapshot has them, never an
-// assumed 18: 1,000,000 base units on a chain whose native currency has 6
-// are 1 of it.
-test("a native value on a six-decimal chain reads in its own decimals", async () => {
-  const env = setup({ deps: { nativeDecimals: (chainId) => (chainId === 100 ? 6 : null) } });
-  const payload = { ...SEND, value: '1000000', data: '0x' };
-  await env.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: false });
-  const [prompt] = env.prompts;
-  expect(prompt.view.chain).toEqual({ id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 6 });
-  // It fits the template's schema; the template's formatting of it:
-  // approvals-kinds.test.js.
-  expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
 });

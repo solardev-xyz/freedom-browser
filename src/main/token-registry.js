@@ -223,17 +223,6 @@ function assetCurrent(asset, { chainId, contract } = {}) {
   return asset.symbol === undefined || token.symbol === asset.symbol;
 }
 
-/**
- * The decimals of chain `chainId`'s native currency in the snapshot now
- * (the core's for a built-in chain, the user's for a custom one), or null
- * when the wallet has none for it. Native amounts are formatted with
- * these, never with an assumed 18.
- */
-function nativeDecimals(chainId) {
-  const token = getToken(getTokenKey(Number(chainId), null));
-  return Number.isInteger(token?.decimals) && token.decimals >= 0 && token.decimals <= 36 ? token.decimals : null;
-}
-
 // custom-tokens.json replaced whole (lib/atomic-file.js, design 0013's set
 // B): a crash mid-save leaves the old file or the new one, never a torn one.
 function saveCustomTokens(customTokens) {
@@ -355,7 +344,6 @@ module.exports = {
   ASSET_CHANGED_ERROR,
   assetChangedError,
   assetCurrent,
-  nativeDecimals,
   onTokensChanged,
   tokensVersion,
   initRegistry,

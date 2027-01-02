@@ -1830,21 +1830,6 @@ describe('sends through the relay (0012 APB-4c)', () => {
     expect(ruleAnswers).toEqual([{ prompt: PROMPT, handle: shown.handle, approve: true, choices: {}, world: expect.objectContaining({ paused: false }) }]);
   });
 
-  // Codex on freedom-browser #1663, B8: the panel formats a send's native
-  // value and fee with the chain's native decimals as main's token
-  // snapshot has them (a custom chain's may be 6): main adds them to the
-  // view it shows, the core's chain record naming none.
-  test("a send's chain carries the native decimals main's token snapshot has", () => {
-    const { view, choices } = sendAsk(1, null);
-    jest.isolateModules(() => {
-      jest.doMock('../token-registry', () => ({ nativeDecimals: (chainId) => (chainId === view.chain.id ? 6 : null) }));
-      const isolated = require('./page-eip1193');
-      expect(isolated.sendShown(view, choices).view.chain).toEqual({ ...view.chain, decimals: 6 });
-      expect(isolated.sendShown({ ...view, chain: { ...view.chain, id: 778 } }, choices).view.chain).toEqual({ ...view.chain, id: 778 });
-    });
-    jest.dontMock('../token-registry');
-  });
-
   test('the core\'s send view is rebuilt to main\'s form, and a malformed one refused', () => {
     const { view, choices } = sendAsk(1, null);
     expect(sendShown(view, choices).view).toEqual(view);

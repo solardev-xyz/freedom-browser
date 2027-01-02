@@ -92,17 +92,10 @@
     return fraction ? `${value / base}.${fraction}` : String(value / base);
   }
 
-  /** A chain view's native decimals (main's token snapshot's), else 18. */
-  const nativeDecimalsOf = (chain) => (Number.isInteger(chain?.decimals) ? chain.decimals : 18);
-
-  /**
-   * A native amount's base units rounded up at a billionth of a whole unit
-   * (a gwei, at 18 decimals), in whole units of `decimals`: "up to" never
-   * understates it.
-   */
-  function upTo(wei, decimals = 18) {
-    const step = 10n ** BigInt(Math.max(0, decimals - 9));
-    return units(((BigInt(wei) + step - 1n) / step) * step, decimals);
+  /** Wei rounded up at a gwei: "up to" never understates it. */
+  function upTo(wei) {
+    const gwei = 10n ** 9n;
+    return units(((BigInt(wei) + gwei - 1n) / gwei) * gwei);
   }
 
   function formatBytes(bytes) {
@@ -408,10 +401,7 @@
     schema: record(
       {
         account: ACCOUNT,
-        chain: record(
-          { id: integer({ min: 0 }), name: nullable(text(128)), symbol: text(32), decimals: integer({ min: 0, max: 36 }) },
-          { optional: ['decimals'] }
-        ),
+        chain: record({ id: integer({ min: 0 }), name: nullable(text(128)), symbol: text(32) }),
         tx: record({ to: text(42, { pattern: ADDRESS }), value: decimal(), data: text(MAX_HEX, { pattern: HEX }) }),
         safeTx: record({ nonce: integer({ min: 0 }) }),
         fee: nullable(FEE),
@@ -425,12 +415,11 @@
     approve: (view) => (view.fee === null ? 'Try again' : view.feeAskAgain ? 'Send anyway' : 'Confirm'),
     render(view, ui, body) {
       const symbol = view.chain.symbol;
-      const decimals = nativeDecimalsOf(view.chain);
       body.append(ui.note('requests a transaction'), ui.own('Account', accountText(view.account)));
       if (view.safeTx) body.append(ui.own('Safe transaction', `#${view.safeTx.nonce}`));
       body.append(
         ui.page('To', view.tx.to, { mono: true }),
-        ui.page('Value', `${units(view.tx.value, decimals)} ${symbol}`),
+        ui.page('Value', `${units(view.tx.value)} ${symbol}`),
         view.tx.data === '0x' ? ui.own('Data', 'No data') : ui.page('Data', view.tx.data, { mono: true }),
         ui.own('Network', chainText(view.chain))
       );
@@ -439,11 +428,11 @@
       } else if (view.fee.paidBy === 'executor') {
         body.append(ui.own('Est. Fee', 'Paid by an owner account'));
       } else {
-        body.append(ui.own('Est. Fee', `~${units(view.fee.estimate, decimals)} ${symbol}`));
+        body.append(ui.own('Est. Fee', `~${units(view.fee.estimate)} ${symbol}`));
       }
       const verdict = view.feeCheck;
       if (verdict) {
-        if (verdict.maxCost) body.append(ui.own('Most it can cost', `Up to ${upTo(verdict.maxCost, decimals)} ${symbol}`));
+        if (verdict.maxCost) body.append(ui.own('Most it can cost', `Up to ${upTo(verdict.maxCost)} ${symbol}`));
         if (!verdict.comparable) body.append(ui.note("Couldn't compare this fee with today's network fee"));
         else if (!verdict.above) {
           body.append(
@@ -1106,13 +1095,7 @@
     address: nullable(text(42, { pattern: ADDRESS })),
     type: text(32, { pattern: /^[a-z][a-z0-9-]*$/ }),
   });
-  // `decimals`: the native currency's, as main's token snapshot has them
-  // (a custom chain's may be 6), which its value and fees are formatted
-  // with; 18 where main sends none (Codex on freedom-browser #1663, B8).
-  const SEND_CHAIN = record(
-    { id: integer({ min: 1 }), name: nullable(text(128)), symbol: text(32), decimals: integer({ min: 0, max: 36 }) },
-    { optional: ['decimals'] }
-  );
+  const SEND_CHAIN = record({ id: integer({ min: 1 }), name: nullable(text(128)), symbol: text(32) });
   const TX = record({ to: text(42, { pattern: ADDRESS }), value: decimal(), data: text(MAX_HEX, { pattern: HEX }) });
   const TRANSFER = nullable(record({ token: text(42, { pattern: ADDRESS }), recipient: text(42, { pattern: ADDRESS }), amount: decimal() }));
   const WALLET_FEE = nullable(
@@ -1134,9 +1117,7 @@
     const verdict = view.feeCheck;
     const perGas = view.fee ? view.fee.maxFeePerGas || view.fee.gasPrice : null;
     const most = verdict?.maxCost || (view.fee ? (BigInt(view.fee.gasLimit) * BigInt(perGas)).toString() : null);
-    body.append(
-      most ? ui.own('Network fee', `Up to ${upTo(most, nativeDecimalsOf(view.chain))} ${symbol}`) : ui.own('Network fee', 'Your phone picks it')
-    );
+    body.append(most ? ui.own('Network fee', `Up to ${upTo(most)} ${symbol}`) : ui.own('Network fee', 'Your phone picks it'));
     if (!verdict) return;
     if (!verdict.comparable) body.append(ui.note("Couldn't compare this fee with today's network fee"));
     else if (!verdict.above) {
@@ -1171,7 +1152,7 @@
     } else {
       body.append(ui.page('To', view.tx.to, { mono: true }));
     }
-    body.append(ui.page('Value', `${units(view.tx.value, nativeDecimalsOf(view.chain))} ${symbol}`));
+    body.append(ui.page('Value', `${units(view.tx.value)} ${symbol}`));
     body.append(view.tx.data === '0x' ? ui.own('Data', 'No data') : ui.page('Data', view.tx.data, { mono: true }));
     body.append(ui.own('Network', chainText(view.chain)));
   }

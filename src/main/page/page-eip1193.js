@@ -487,20 +487,6 @@ function builtSafeTx(view, account) {
  * leads to. Anywhere else a view with a SafeTx is refused. Throws on
  * anything else.
  */
-/**
- * The decimals of chain `chainId`'s native currency in main's token
- * snapshot (token-registry.js), which the panel formats a send's value and
- * fee with; null when main has none (the panel's 18 then). Main's own, not
- * the core's (Codex on freedom-browser #1663, B8).
- */
-function nativeDecimalsOf(chainId) {
-  try {
-    return require('../token-registry').nativeDecimals(chainId);
-  } catch {
-    return null;
-  }
-}
-
 function sendShown(view, choices) {
   if (!isPlainObject(view) || !isPlainObject(choices)) throw invalid();
   if (!hasOnlyKeys(choices, new Set(SEND_CHOICES))) throw invalid();
@@ -526,11 +512,10 @@ function sendShown(view, choices) {
   // A Safe's send shows the SafeTx the core built; nowhere else does one come.
   if (built !== (account.type === 'safe')) throw invalid();
   const safe = built ? builtSafeTx(view, account) : null;
-  const decimals = nativeDecimalsOf(chain.id);
   return {
     view: {
       account,
-      chain: { id: chain.id, name: chain.name, symbol: chain.symbol, ...(Number.isInteger(decimals) ? { decimals } : {}) },
+      chain: { id: chain.id, name: chain.name, symbol: chain.symbol },
       tx: { to: tx.to, value: tx.value, data: tx.data },
       ...(safe ? { safeTx: { nonce: safe.safeTx.nonce } } : {}),
       fee: fee === null ? null : flatCopy(fee, (value) => typeof value === 'string'),

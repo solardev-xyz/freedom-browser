@@ -101,26 +101,23 @@ test("persisted and cached balances follow the tokens' decimals now; a token gon
   }
 });
 
-// Codex on freedom-browser #1663, B8: a native balance is formatted with the
-// decimals of the chain's native currency as the wallet has it (a custom
-// chain's may be 6), never an assumed 18: raw 1,000,000 of a six-decimal
-// native currency is 1 of it, fresh or persisted (and a persisted entry
-// formatted with 18 by an earlier build reads right too).
-test('a native balance on a six-decimal chain reads in its own decimals, fresh and persisted', async () => {
+// A native balance is formatted with 18 decimals, fresh or persisted, as on
+// the base: a custom chain's other native decimals are freedom-browser
+// #1665 (Codex on freedom-browser #1663, rounds 2 and 3).
+test('a native balance reads with 18 decimals, as every native amount in the wallet does', async () => {
   mockTokens['777:native'] = { chainId: 777, address: null, symbol: 'SIX', decimals: 6 };
   try {
-    chainData.request.mockImplementation(async (chainId) => ({ result: chainId === 777 ? '0xf4240' : '0x0' }));
+    chainData.request.mockImplementation(async (chainId) => ({ result: chainId === 777 ? '0xde0b6b3a7640000' : '0x0' }));
     const fresh = await balances.getAllBalances('0xabc');
-    expect(fresh['777:native']).toEqual({ raw: '1000000', formatted: '1.0', symbol: 'SIX', decimals: 6 });
+    expect(fresh['777:native']).toMatchObject({ raw: '1000000000000000000', formatted: '1.0', symbol: 'SIX' });
 
     balances.clearBalanceCache();
     cache.getBalancesFromCache.mockReturnValue({
       lastUpdated: 'then',
-      // As an earlier build stored it: formatted with 18, its decimals 6.
-      '777:native': { raw: '1000000', formatted: '0.000000000001', symbol: 'SIX', decimals: 6 },
+      '777:native': { raw: '1000000000000000000', formatted: 'stale', symbol: 'SIX', decimals: 18 },
     });
     const { balances: shown } = await balances.getBalancesWithCache('0xabc', false);
-    expect(shown['777:native']).toEqual({ raw: '1000000', formatted: '1.0', symbol: 'SIX', decimals: 6 });
+    expect(shown['777:native']).toMatchObject({ raw: '1000000000000000000', formatted: '1.0' });
   } finally {
     delete mockTokens['777:native'];
     chainData.request.mockReset();

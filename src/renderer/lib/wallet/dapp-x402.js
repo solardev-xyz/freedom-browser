@@ -1538,14 +1538,17 @@ const REREAD_FAILED_TEXT = "The payment couldn't be read again. Try again in a m
  */
 async function rereadCard(request, { reason = 'account' } = {}) {
   // Each read numbered: Pay stays off until the latest one's answer is
-  // drawn, and an older one's answer (or failure) changes nothing, nor
-  // touches a signature begun since (Codex on freedom-browser #1663, B6).
+  // drawn and its unlock state read, and an older one's answer, failure or
+  // unlock state changes nothing, nor touches a signature begun since
+  // (Codex on freedom-browser #1663, B6 and C3).
   const read = (request.rereads ?? 0) + 1;
   request.rereads = read;
   request.rereading = read;
   if (pending === request && !request.signing) approveBtn.disabled = true;
   // Another card now, or a newer read of this one: that one decides.
   const superseded = () => pending !== request || request.rereads !== read;
+  // This read still decides the card, with no signature under way.
+  const live = () => !superseded() && !request.signing;
   let details = null;
   try {
     details = await window.electronAPI.x402GetDetails({
@@ -1556,10 +1559,13 @@ async function rereadCard(request, { reason = 'account' } = {}) {
     console.error('[x402] reading the card again failed:', err);
   }
   if (superseded()) return;
-  request.rereading = null;
   // A signature under way owns the card: this read changes nothing of it.
-  if (request.signing) return;
+  if (request.signing) {
+    request.rereading = null;
+    return;
+  }
   if (!details?.success) {
+    request.rereading = null;
     restoreCardWithError(request, REREAD_FAILED_TEXT);
     return;
   }
@@ -1572,11 +1578,16 @@ async function rereadCard(request, { reason = 'account' } = {}) {
   request.account = details.account ?? null;
   if (payerChanged || kept < 0) resetGrantEditor();
   approveBtn.textContent = 'Pay';
+  // Drawn with Pay still off (`rereading`): the vault may be locked now.
   renderCard();
   rejectBtn.disabled = false;
   if (backBtn) backBtn.disabled = false;
-  await checkUnlockState(() => pending === request);
-  if (superseded() || request.signing) return;
+  await checkUnlockState(live);
+  if (superseded()) return;
+  request.rereading = null;
+  if (request.signing) return;
+  // Pay as the card now is: off while the vault is locked.
+  updatePayButton();
   // Ended while its unlock state was read (its wait expired): the reason
   // stays, never "Press Pay again" over it (#1599).
   if (request.ended) {

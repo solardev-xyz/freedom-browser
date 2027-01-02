@@ -1093,27 +1093,6 @@ describe('the wallet\'s own kinds', () => {
     },
   };
 
-  // Codex on freedom-browser #1663, B8: a native value and fee are shown
-  // with the chain's native decimals, as main's token snapshot has them
-  // (`chain.decimals`), never an assumed 18; 18 where main sends none.
-  test('a native value and fee read in the chain\'s own decimals', () => {
-    const six = { ...GNOSIS, decimals: 6 };
-    const view = { ...WALLET['wallet.send'], chain: six, tx: { to: TO, value: '1000000', data: '0x' }, feeCheck: { ...VERDICT, maxCost: '2100000' } };
-    expect(checkMessage(message('wallet.send', view)).valid).toBe(true);
-    const text = render('wallet.send', view).body.textContent;
-    expect(text).toContain('1 xDAI');
-    expect(text).toContain('Up to 2.1 xDAI');
-    expect(text).not.toContain('0.000000000001');
-    // A page's send, as main shows it (page-eip1193.js `sendShown`).
-    const page = { ...VIEWS['eth.send'], chain: six, tx: { ...VIEWS['eth.send'].tx, value: '1500000' } };
-    expect(checkMessage(message('eth.send', page)).valid).toBe(true);
-    expect(render('eth.send', page).body.textContent).toContain('1.5 xDAI');
-    // None sent: 18.
-    expect(render('wallet.send', { ...view, chain: GNOSIS, tx: { ...view.tx, value: '1500000000000000000' } }).body.textContent).toContain('1.5 xDAI');
-    // Not a native decimals a currency can have: off the schema.
-    expect(checkMessage(message('wallet.send', { ...view, chain: { ...GNOSIS, decimals: 99 } })).valid).toBe(false);
-  });
-
   test.each(Object.keys(WALLET))('%s fits its schema, and its page-free fields render as text', (kind) => {
     expect(checkMessage(message(kind, WALLET[kind])).valid).toBe(true);
     const { body, form } = render(kind, WALLET[kind]);

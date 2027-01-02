@@ -402,7 +402,7 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
     expect(prompt.kind).toBe('wallet.safe_send');
     expect(prompt.view).toEqual({
       account: { index: 5, name: 'Joint', address: SAFE, type: 'safe' },
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
       tx: { to: TO, value: '1000', data: '0x' },
       transfer: null,
       safeTx: { nonce: 7 },
@@ -1034,7 +1034,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
     expect(prompts[0].view).toEqual({
       // The executor as the identity core names it: the vault key's address, which pays.
       account: { index: 0, name: 'Main Wallet', address: EXECUTOR.address, type: 'mnemonic' },
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
       tx: { to: SAFE, value: '0', data: '0x' },
       fee: null,
       feeCheck: shownVerdict,

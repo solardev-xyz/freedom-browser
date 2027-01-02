@@ -282,16 +282,6 @@ describe('the snapshot (freedom-core #784)', () => {
     expect(registry.assetCurrent({ ...usdc, symbol: 'USDC.e' })).toBe(false);
   });
 
-  // Codex on freedom-browser #1663, B8: native amounts are formatted with
-  // the native currency's decimals in the snapshot, a custom chain's too.
-  test("nativeDecimals: a chain's native currency's decimals in the snapshot, or null", () => {
-    reload({ custom: { '777:native': { chainId: 777, address: null, symbol: 'SIX', name: 'Six', decimals: 6 } } });
-    expect(registry.nativeDecimals(1)).toBe(18);
-    expect(registry.nativeDecimals(777)).toBe(6);
-    expect(registry.nativeDecimals('777')).toBe(6);
-    expect(registry.nativeDecimals(778)).toBeNull();
-  });
-
   // A prompt watches the snapshot only while it is up (wallet-approvals.js).
   test('onTokensChanged returns the function that stops the listener', () => {
     reload();
