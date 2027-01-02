@@ -354,6 +354,27 @@ function resolveUserConfig(builtinSources) {
   return migrated; // use it in-memory regardless of write success
 }
 
+// What network-config.json's per-network overrides may set: the routing
+// policy the settings page edits (updateNetwork) and the legacy migration
+// writes (migration.js), nothing that decides a chain's identity.
+const OVERRIDABLE = Object.freeze(['verification', 'access', 'quorum', 'zkProof']);
+
+function policyOverride(override) {
+  if (!override || typeof override !== 'object') return {};
+  const out = {};
+  for (const field of OVERRIDABLE) {
+    if (Object.hasOwn(override, field)) out[field] = override[field];
+  }
+  return out;
+}
+
+// Whether a custom-chains.json record is its own key's chain: a chain ID
+// that is one, written as its key.
+function ownChainRecord(cid, chain) {
+  const chainId = Number(chain?.chainId);
+  return Number.isSafeInteger(chainId) && chainId > 0 && String(chainId) === cid;
+}
+
 // The built-in chains: the core's list, each with desktop's own settings
 // for it (chains.json, by chain ID), the core's facts winning. A chain the
 // core doesn't list isn't built in, whatever chains.json says of it; one
@@ -378,11 +399,14 @@ function load() {
   // of theirs stands in for a built-in chain meanwhile, and none under a
   // built-in chain's ID, which takes precedence (freedom-core #784). Such a
   // record stays in custom-chains.json as it is.
+  // A record whose key isn't its own chain ID (an alias of another chain)
+  // is left out too, and kept in the file.
   const storedChains = readJson(userDataPath('custom-chains.json'), {});
   const customChains = {};
   if (coreBuiltins.hasList() && storedChains && typeof storedChains === 'object') {
     for (const [cid, chain] of Object.entries(storedChains)) {
-      if (!Object.hasOwn(builtinNetworks, cid)) customChains[cid] = chain;
+      if (Object.hasOwn(builtinNetworks, cid) || !ownChainRecord(cid, chain)) continue;
+      customChains[cid] = chain;
     }
   }
   const userConfig = resolveUserConfig(builtinSources);
@@ -399,7 +423,10 @@ function load() {
   // block still resolves to a usable strategy rather than undefined.
   const networks = {};
   for (const [cid, net] of Object.entries({ ...builtinNetworks, ...customChains })) {
-    const override = userConfig.networks?.[cid] || {};
+    // Only a network's policy is the user's to override (OVERRIDABLE): a
+    // saved ID, name, currency or explorer never replaces the core's, or a
+    // custom chain's own (freedom-core #784). The file keeps it as it is.
+    const override = policyOverride(userConfig.networks?.[cid]);
     const verification = { primary: 'direct', ...net.verification, ...override.verification };
     // A network-config.json written by the previous settings UI contains only
     // `verification.primary`. Without this compatibility bridge, mainnet's new

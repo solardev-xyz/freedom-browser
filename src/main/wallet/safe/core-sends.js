@@ -447,14 +447,20 @@ async function prepare(safeIndex, request) {
  * @param {{ sender: object, safeIndex: number, request: { tx: object, chainId: number },
  *   approvals: object }} options
  */
-async function confirmWalletSend({ sender, safeIndex, request, approvals }) {
+async function confirmWalletSend({ sender, safeIndex, request, approvals, beforeMint = () => {} }) {
   const payload = await prepare(safeIndex, request);
   // The Safe and its owners each one account, as the core reads them,
   // before the approval is asked (Codex's eighth look at #1566).
   await safeAccounts.checkRecord(safeIndex);
+  // `beforeMint`: the caller's last check on the user's approval, which
+  // throws to mint nothing (wallet-ipc.js: the token the amount's units
+  // were computed from is still the wallet's, freedom-core #784).
   const outcome = await approvals.confirm(
     { sender, kind: signing().KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false },
-    () => mint(safeIndex, payload)
+    () => {
+      beforeMint();
+      return mint(safeIndex, payload);
+    }
   );
   return outcome.approved
     ? { approved: true, token: outcome.token, expiresAt: outcome.expiresAt }

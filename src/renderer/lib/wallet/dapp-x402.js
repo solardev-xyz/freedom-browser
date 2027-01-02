@@ -199,6 +199,20 @@ export function initDappX402() {
     });
   });
 
+  // A new token snapshot in main (token-registry.js, freedom-core #784):
+  // an open card's figures and its allowance's cap were computed with the
+  // tokens before. It is read again, and the allowance is typed afresh. A
+  // card whose payment is being signed finishes: main asked for it only
+  // while its token was the wallet's.
+  window.addEventListener?.('tokens:changed', () => {
+    const request = pending;
+    if (!request || request.signing || request.ended) return;
+    resetGrantEditor();
+    rereadCard(request, { reason: 'tokens' }).catch((err) => {
+      console.error('[x402] reading the card again after a token change failed:', err);
+    });
+  });
+
   // Subresource sign-after-approve completion. The IPC approve handler
   // returns `pending: true` for subresource — the card stays in
   // "Signing..." until this event arrives with success or error.
@@ -293,6 +307,14 @@ function wireGrantEditor() {
     updatePayButton();
     updateOverCapWarning();
   });
+}
+
+/** The token a card's entry computed its figures with, as main checks it
+ * (wallet-ipc.js): its chain, contract and decimals; undefined without one. */
+function cardAsset(entry) {
+  const asset = entry?.asset;
+  if (!asset || typeof asset.decimals !== 'number') return undefined;
+  return { chainId: asset.chainId, address: asset.address ?? null, decimals: asset.decimals };
 }
 
 function resetGrantEditor() {
@@ -1334,8 +1356,10 @@ async function approve() {
         grant: grant ?? null,
       },
       // The payer this card was read for (null when it read none): main
-      // asks for nothing on another account (#1599).
-      { expectAccount: request.account }
+      // asks for nothing on another account (#1599). And the token its
+      // figures and the allowance's cap were computed with: main asks only
+      // while that is the wallet's (freedom-core #784).
+      { expectAccount: request.account, asset: cardAsset(request.accepts?.[acceptIndex]) }
     );
     result = await window.electronAPI.x402Approve({
       webContentsId: request.webContentsId,
@@ -1348,6 +1372,14 @@ async function approve() {
     if (err?.code === 'ACCOUNT_CHANGED') {
       settleFlight(request);
       await rereadCard(request, { reason: 'account' });
+      return;
+    }
+    // The token changed since the card was read: nothing was asked. The
+    // card is read again, its allowance typed afresh (freedom-core #784).
+    if (err?.code === 'ASSET_CHANGED') {
+      settleFlight(request);
+      resetGrantEditor();
+      await rereadCard(request, { reason: 'tokens' });
       return;
     }
     // Refused at the approvals panel as at Pay: the same handover (below).
@@ -1545,6 +1577,8 @@ async function rereadCard(request, { reason = 'account' } = {}) {
     showError('The payment options changed: check the one selected, then press Pay again.');
   } else if (reason === 'account') {
     showError('The active account changed. Check the payment, then press Pay again.');
+  } else if (reason === 'tokens') {
+    showError("The wallet's token details changed. Check the payment and its allowance, then press Pay again.");
   }
 }
 

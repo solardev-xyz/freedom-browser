@@ -2,8 +2,9 @@
  * Main's copy of the built-in chains and tokens from the real freedom-cored
  * (freedom-core #784): read at the core's start, taken by the registries,
  * and equal to the fixture the unit tests use (test/helpers/core-builtins.js).
- * Skipped unless FREEDOM_CORED_PATH points at a build of a core that serves
- * `builtins.list`, e.g.
+ * Runs on FREEDOM_CORED_PATH's build, or on the pinned binary with
+ * FREEDOM_CORED_STORES_TEST=1, which CI's e2e-desktop job sets (there it
+ * must be found); skipped otherwise, e.g.
  *   FREEDOM_CORED_PATH=…/freedom-core/target/debug/freedom-cored npx jest src/main/networks
  */
 const fs = require('fs');
@@ -13,7 +14,12 @@ const { spawn } = require('child_process');
 const { CoreClient } = require('../core/core-client');
 const { CORE_BUILTINS } = require('../../../test/helpers/core-builtins');
 
-const binary = process.env.FREEDOM_CORED_PATH;
+const required = process.env.FREEDOM_CORED_STORES_TEST === '1';
+const binary =
+  process.env.FREEDOM_CORED_PATH || (required ? require('../core/cored-binary').getCoredBinaryPath() : null);
+if (required && !(binary && fs.existsSync(binary))) {
+  throw new Error('FREEDOM_CORED_STORES_TEST=1 needs freedom-cored: run npm run core:download');
+}
 const describeIfBinary = binary ? describe : describe.skip;
 const quietLog = { info() {}, warn() {}, error() {} };
 

@@ -94,6 +94,10 @@ const listeners = new Set();
 let attachedCore = null;
 // Whether the attached core has given up starting: no start is coming.
 let gaveUp = false;
+// Whether a start has failed since one was last ready, whichever start: the
+// next that is ready tells the listeners, even with the same list, so what
+// the failure left unconfigured is configured (a restart included).
+let failedSinceReady = false;
 
 function builtinsError(code) {
   return Object.assign(new Error(MESSAGES[code]), { code });
@@ -227,6 +231,7 @@ function settle(state, status, code = null) {
   if (start !== state) return;
   state.status = status;
   state.error = code ? builtinsError(code) : null;
+  if (status === 'failed') failedSinceReady = true;
   if (code) log.error(`${LOG} ${MESSAGES[code]} (${code}); chain data, naming and the wallet's chains stay off`);
   settleWaiters(state.error, (waiter) => waiter.state === state || waiter.state === null);
 }
@@ -289,9 +294,10 @@ async function read(client, state) {
     settle(state, 'failed', 'builtins_invalid');
     return;
   }
-  const recovered = state.status === 'failed';
+  const recovered = failedSinceReady;
+  failedSinceReady = false;
   settle(state, 'ready');
-  if (recovered) log.error(`${LOG} the built-in chains and tokens were read on a later try; chain data and naming go on`);
+  if (recovered) log.error(`${LOG} the built-in chains and tokens were read after a failure; chain data and naming go on`);
   // A list that changed, or one a failed start now has: what waited for it
   // is configured now.
   if (taken || recovered) changed();
@@ -331,6 +337,7 @@ function attachCore(client) {
   // A core that gives up has no next start.
   client.on('failed', () => {
     gaveUp = true;
+    failedSinceReady = true;
     if (start) clearTimeout(start.timer);
     start = null;
     settleWaiters(builtinsError('builtins_unavailable'));
@@ -409,6 +416,7 @@ function tokens() {
 function _reset() {
   if (start) clearTimeout(start.timer);
   start = null;
+  failedSinceReady = false;
   copy = null;
   copyText = null;
   settleWaiters(builtinsError('builtins_unavailable'));

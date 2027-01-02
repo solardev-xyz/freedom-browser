@@ -1520,7 +1520,7 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(2);
     expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
     await ctx.elements['x402-approval-approve'].fire('click');
-    expect(ctx.wallet.confirmSigning).toHaveBeenCalledWith('x402-payment', null, expect.any(Object), { expectAccount: A });
+    expect(ctx.wallet.confirmSigning).toHaveBeenCalledWith('x402-payment', null, expect.any(Object), expect.objectContaining({ expectAccount: A }));
   });
 
   test('unlocked, but a newer card replaced it while it was read again: the newer card is left as it is', async () => {
@@ -1548,7 +1548,7 @@ describe('dapp-x402 approval card lifecycle', () => {
     await settleAll();
     expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/det-b');
     await ctx.elements['x402-approval-approve'].fire('click');
-    expect(ctx.wallet.confirmSigning).toHaveBeenLastCalledWith('x402-payment', null, expect.objectContaining({ detectionId: 'det-b' }), { expectAccount: B });
+    expect(ctx.wallet.confirmSigning).toHaveBeenLastCalledWith('x402-payment', null, expect.objectContaining({ detectionId: 'det-b' }), expect.objectContaining({ expectAccount: B }));
   });
 
   test.each([
@@ -1700,7 +1700,7 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
     await ctx.elements['x402-approval-approve'].fire('click');
     await settleAll();
-    expect(ctx.wallet.confirmSigning).toHaveBeenLastCalledWith('x402-payment', null, expect.any(Object), { expectAccount: B });
+    expect(ctx.wallet.confirmSigning).toHaveBeenLastCalledWith('x402-payment', null, expect.any(Object), expect.objectContaining({ expectAccount: B }));
     expect(asked).toEqual([B.index]);
     expect(ctx.electronAPI.x402Approve).toHaveBeenCalledTimes(1);
   });
@@ -1718,6 +1718,41 @@ describe('dapp-x402 approval card lifecycle', () => {
     // A's own empty balances do apply.
     ctx.balancesUpdatedHandlers[0]({ webContentsId: 7, address: A.address.toUpperCase().replace('0X', '0x'), balances: {} });
     expect(ctx.elements['x402-approval-insufficient'].classList.contains('hidden')).toBe(false);
+  });
+
+  // Codex on freedom-browser #1663 (A4): a card read with 18 decimals, the
+  // list then adopted with 6: the card is read again and its allowance
+  // typed afresh, so no cap of 10¹⁹ units goes to the approval for "10".
+  test('a new token snapshot reads an open card again and clears its allowance', async () => {
+    const ctx = await loadDappX402();
+    const listeners = {};
+    for (const [event, handler] of window.addEventListener.mock.calls) listeners[event] = handler;
+    expect(typeof listeners['tokens:changed']).toBe('function');
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    ctx.elements['x402-approval-grant-toggle'].checked = true;
+    ctx.elements['x402-approval-grant-cap-input'].value = '10';
+    const reads = ctx.electronAPI.x402GetDetails.mock.calls.length;
+    listeners['tokens:changed']({ detail: { version: 9 } });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(reads + 1);
+    expect(ctx.elements['x402-approval-grant-toggle'].checked).toBe(false);
+    expect(ctx.elements['x402-approval-error'].textContent).toContain("token details changed");
+  });
+
+  test("main's refusal of a changed token reads the card again, with nothing asked", async () => {
+    const ctx = await loadDappX402();
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    ctx.wallet.confirmSigning.mockResolvedValueOnce({ success: false, code: 'ASSET_CHANGED', error: 'changed' });
+    const reads = ctx.electronAPI.x402GetDetails.mock.calls.length;
+    await ctx.elements['x402-approval-approve'].fire('click');
+    await flushMicrotasks();
+    expect(ctx.electronAPI.x402Approve).not.toHaveBeenCalled();
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(reads + 1);
+    // The asset the card computed with went along.
+    expect(ctx.wallet.confirmSigning.mock.calls[0][3]).toMatchObject({ asset: { decimals: 6 } });
   });
 
   test('renders an approval card from the approval-needed event and submits the selected grant', async () => {
@@ -1763,7 +1798,7 @@ describe('dapp-x402 approval card lifecycle', () => {
         capAmount: '10000000',
         windowSeconds: 30 * 24 * 60 * 60,
       },
-    }, { expectAccount: null });
+    }, expect.objectContaining({ expectAccount: null }));
     // …and hands it to the approval.
     expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith({
       webContentsId: 7,
@@ -2046,7 +2081,7 @@ describe('dapp-x402 approval card lifecycle', () => {
       'x402-payment',
       null,
       expect.objectContaining({ detectionId: 'det-1', acceptIndex: 0, grant: null }),
-      { expectAccount: null }
+      expect.objectContaining({ expectAccount: null })
     );
     expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith({
       webContentsId: 7,
@@ -2114,7 +2149,7 @@ describe('dapp-x402 approval card lifecycle', () => {
       'x402-payment',
       null,
       expect.objectContaining({ acceptIndex: 1, accept: dai.accept }),
-      { expectAccount: null }
+      expect.objectContaining({ expectAccount: null })
     );
     expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith(
       expect.objectContaining({ selectedAcceptIndex: 1, confirmation: 'x402-token-1' })

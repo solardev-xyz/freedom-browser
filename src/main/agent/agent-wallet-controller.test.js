@@ -151,6 +151,59 @@ describe('AgentWalletController', () => {
       });
     });
 
+    // Codex on freedom-browser #1663 (A1): a custom Gnosis USDC of 18
+    // decimals replaced by the core's 6 while the Agent reads the balances,
+    // or while its approval is up: nothing is approved or signed for the
+    // units computed with 18.
+    describe("a token's decimals changing during the transfer (freedom-core #784)", () => {
+      const USDC = '0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83';
+      const key = `100:${USDC.toLowerCase()}`;
+      function withUsdc() {
+        const harness = createHarness();
+        const tokens = {
+          '100:native': { chainId: 100, address: null, symbol: 'xDAI', name: 'xDAI', decimals: 18 },
+          [key]: { chainId: 100, address: USDC, symbol: 'USDC', name: 'Mine', decimals: 18 },
+        };
+        harness.dependencies.getTokens.mockImplementation(() => tokens);
+        harness.dependencies.getAllBalances.mockImplementation(async () => ({
+          '100:native': { raw: '1000000000000000000', formatted: '1.0', decimals: 18 },
+          [key]: { raw: '5000000000000000000000', formatted: '5000.0', decimals: 18 },
+        }));
+        const becomeSix = () => {
+          tokens[key] = { chainId: 100, address: USDC, symbol: 'USDC', name: 'USD//C on xDai', decimals: 6, builtin: true };
+        };
+        return { harness, becomeSix };
+      }
+
+      test('during the balance read: no approval is asked', async () => {
+        const { harness, becomeSix } = withUsdc();
+        const balances = harness.dependencies.getAllBalances.getMockImplementation();
+        harness.dependencies.getAllBalances.mockImplementationOnce(async (...args) => {
+          becomeSix();
+          return balances(...args);
+        });
+        const approval = jest.fn(async () => 'approved');
+        await expect(
+          harness.controller.transfer({ recipient: ADDRESS, amount: '1', asset: 'USDC', chainId: 100 }, { requestApproval: approval })
+        ).rejects.toMatchObject({ code: ERROR_CODES.CAPABILITY_UNAVAILABLE, message: expect.stringContaining('details changed') });
+        expect(approval).not.toHaveBeenCalled();
+        expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
+      });
+
+      test('while the approval is up: nothing is signed', async () => {
+        const { harness, becomeSix } = withUsdc();
+        const approval = jest.fn(async () => {
+          becomeSix();
+          return 'approved';
+        });
+        await expect(
+          harness.controller.transfer({ recipient: ADDRESS, amount: '1', asset: 'USDC', chainId: 100 }, { requestApproval: approval })
+        ).rejects.toMatchObject({ code: ERROR_CODES.CAPABILITY_UNAVAILABLE });
+        expect(approval).toHaveBeenCalledTimes(1);
+        expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
+      });
+    });
+
     // A name resolves on the transfer's chain, as the send screen's does
     // (send.js `resolveRecipientEns`): off chain 1 the core reads the
     // chain's own record, else the default for EVM chains, else the

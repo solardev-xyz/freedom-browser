@@ -8,7 +8,7 @@
 
 const { formatEther, formatUnits, Interface } = require('ethers');
 const chainData = require('../networks/chain-data');
-const { getTokens } = require('../token-registry');
+const { getTokens, getToken, onTokensChanged } = require('../token-registry');
 const { isChainAvailable } = require('../networks/network-registry');
 const persistentCache = require('./balance-cache');
 
@@ -105,7 +105,7 @@ async function fetchAllBalances(address, current = () => true) {
   const cached = balanceCache.get(cacheKey);
 
   if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
-    return cached.data;
+    return withCurrentMetadata(cached.data);
   }
 
   // Get previous cached data to preserve values for tokens that error
@@ -172,7 +172,7 @@ async function fetchAllBalances(address, current = () => true) {
 
   // A cache cleared since this read began: its answer is for its own
   // callers only, never cached (above).
-  if (!current()) return balances;
+  if (!current()) return withCurrentMetadata(balances);
 
   // Cache the result (in-memory)
   balanceCache.set(cacheKey, {
@@ -183,7 +183,7 @@ async function fetchAllBalances(address, current = () => true) {
   // Also save to persistent cache (will merge with existing, preserving old values for errors)
   persistentCache.setCachedBalances(address, balances);
 
-  return balances;
+  return withCurrentMetadata(balances);
 }
 
 /**
@@ -201,7 +201,7 @@ async function getBalancesWithCache(address, fetchFresh = true) {
   const memoryCached = balanceCache.get(cacheKey);
 
   if (memoryCached && Date.now() - memoryCached.timestamp < CACHE_TTL_MS) {
-    return { balances: memoryCached.data, fromCache: false }; // Fresh enough
+    return { balances: withCurrentMetadata(memoryCached.data), fromCache: false }; // Fresh enough
   }
 
   // Check persistent cache
@@ -215,7 +215,7 @@ async function getBalancesWithCache(address, fetchFresh = true) {
         console.error('[BalanceService] Background refresh failed:', err.message);
       });
     }
-    return { balances: persistentCached, fromCache: true };
+    return { balances: withCurrentMetadata(persistentCached), fromCache: true };
   }
 
   // No cache available, must fetch
@@ -230,10 +230,45 @@ async function getBalancesWithCache(address, fetchFresh = true) {
 /**
  * Clear balance cache for an address (both in-memory and persistent)
  */
-// The core's built-in tokens changed (a start's list, first or other): no
-// answer read before stays cached, nor one still on its way is cached
-// (freedom-core #784).
-require('../networks/core-builtins').onChange(() => clearBalanceCache());
+// The wallet's tokens changed (the core's list adopted, a custom token
+// added or removed): no answer read before stays cached, nor one still on
+// its way is cached (freedom-core #784).
+onTokensChanged(() => clearBalanceCache());
+
+/**
+ * `balances` as the wallet's tokens have them now: an entry for a token the
+ * wallet no longer has is left out, and one read with other decimals than
+ * the token has now is formatted again from its raw units with the current
+ * ones, the decimals the Send form computes amounts with. For every answer
+ * that leaves main, fresh, cached or persisted (freedom-core #784).
+ */
+function withCurrentMetadata(balances) {
+  if (!balances || typeof balances !== 'object') return balances;
+  const out = {};
+  for (const [key, entry] of Object.entries(balances)) {
+    if (key === 'lastUpdated' || !entry || typeof entry !== 'object') {
+      out[key] = entry;
+      continue;
+    }
+    const token = getToken(key);
+    // A token the wallet no longer has.
+    if (!token) continue;
+    if (entry.decimals === token.decimals) {
+      out[key] = entry;
+      continue;
+    }
+    // Other decimals: formatted again from the raw units, or left out when
+    // there are none to format.
+    if (typeof entry.raw !== 'string' || !/^\d+$/.test(entry.raw)) continue;
+    out[key] = {
+      ...entry,
+      formatted: formatUnits(BigInt(entry.raw), token.decimals),
+      decimals: token.decimals,
+      symbol: token.symbol,
+    };
+  }
+  return out;
+}
 
 function clearBalanceCache(address) {
   if (address) {

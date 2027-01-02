@@ -192,11 +192,11 @@ function loadMainModule(modulePath, options = {}) {
     }
   }
 
-  // Main holds the identity core's built-in chains and tokens once the core
-  // has started (networks/core-builtins.js; freedom-core #784), and so does
-  // every module loaded here, unless `coreBuiltins: false` leaves them
-  // unread. A test that mocks that module keeps its mock.
-  if (options.coreBuiltins !== false) {
+  // `coreBuiltins: true`: main holds the identity core's built-in chains and
+  // tokens, as once the core has started (networks/core-builtins.js;
+  // freedom-core #784), for a test whose modules read the registries. A
+  // test that mocks that module keeps its mock.
+  if (options.coreBuiltins === true) {
     const builtins = require(path.join(__dirname, '..', '..', 'src', 'main', 'networks', 'core-builtins'));
     builtins.adopt?.(require('./core-builtins').CORE_BUILTINS);
   }

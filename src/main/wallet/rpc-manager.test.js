@@ -63,6 +63,7 @@ describe('rpc-manager over the identity core (PRF-6(e))', () => {
     core = simulatedRpcKeysCore({ keyStore });
     onApiKeysChanged = jest.fn(() => require('../networks/network-registry').invalidate());
     ({ mod: rpc } = loadMainModule(require.resolve('./rpc-manager'), {
+      coreBuiltins: true,
       userDataDir,
       extraMocks: {
         [require.resolve('../core/vault-backend')]: () => ({
@@ -962,6 +963,7 @@ describe('RPC API keys stay in main (#1040)', () => {
   async function loadRpcManager() {
     const ipcMain = createIpcMainMock();
     const { mod } = loadMainModule(require.resolve('./rpc-manager'), {
+      coreBuiltins: true,
       ipcMain,
       userDataDir,
       extraMocks: { [require.resolve('../core/vault-backend')]: vaultBackendMock() },
@@ -1014,6 +1016,7 @@ describe('RPC API keys stay in main (#1040)', () => {
     test('every networks read answers without the key', async () => {
       const ipcMain = createIpcMainMock();
       const { mod } = loadMainModule(require.resolve('../networks/network-ipc'), {
+        coreBuiltins: true,
         ipcMain,
         userDataDir,
         extraMocks: {

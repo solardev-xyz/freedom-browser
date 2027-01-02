@@ -942,6 +942,16 @@ jobs:
         env:
           FREEDOM_CORED_STORES_TEST: '1'
 
+      # freedom-core #784 (design 0005, "Built-in chains and tokens"): the
+      # pinned core's `builtins.list` is the fixture desktop's unit tests
+      # use (test/helpers/core-builtins.js), main reads it at the core's
+      # start, and the network and token registries take it.
+      - name: The built-in chains and tokens (real freedom-cored)
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npx jest src/main/networks/core-builtins.integration.test.js
+        env:
+          FREEDOM_CORED_STORES_TEST: '1'
+
       # freedom-core design 0015, D3, D7 and D8 (the SWM-6 to SWM-9 plan's
       # PR 6.2 and row 9.3): every build's hello names `swarm_stores`, and
       # main's feed store is only a client of the pinned core's

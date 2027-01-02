@@ -7,6 +7,15 @@
 // `wallet:confirm-signing` mints on the approval in the window's approvals
 // document (freedom-core design 0011, APS-3): main's own wallet-approvals.js,
 // each prompt approved at once (test/helpers/approving-wallet-approvals.js).
+// The wallet's token snapshot (token-registry.js, freedom-core #784): every
+// token a send names is current, but where a test says otherwise
+// (`mockAssets.current`). The check's own cases: wallet-ipc.test.js.
+const mockAssets = { current: () => true };
+jest.mock('../token-registry', () => ({
+  ...jest.requireActual('../token-registry'),
+  assetCurrent: (...args) => mockAssets.current(...args),
+}));
+
 jest.mock('./../approvals/wallet-approvals', () =>
   require('../../../test/helpers/approving-wallet-approvals').approvingWalletApprovalsModule()
 );

@@ -99,7 +99,13 @@ jest.mock('../webrequest-dispatcher', () => ({
 }));
 
 const mockGetToken = jest.fn();
+const mockAssetCurrent = jest.fn(() => true);
 jest.mock('../token-registry', () => ({
+  // Every token a card names is the wallet's now (freedom-core #784; the
+  // check itself: token-registry.test.js, wallet-ipc.test.js).
+  assetCurrent: (...args) => mockAssetCurrent(...args),
+  ASSET_CHANGED: 'ASSET_CHANGED',
+  ASSET_CHANGED_ERROR: 'changed',
   getToken: (key) => mockGetToken(key),
   getTokenKey: (chainId, addr) => `${chainId}:${addr}`,
   // The wallet's tokens a cap's `assets` names (freedom-core #763).
@@ -2683,6 +2689,22 @@ describe('the panel asks for a payment as main holds it', () => {
     ]);
     // The allowance the panel showed, written by the core.
     expect(mockCore.cap(ORIGIN, 8453, USDC)).toMatchObject({ capAmount: '5000000' });
+  });
+
+  // freedom-core #784 (Codex on freedom-browser #1663, A4): the card names
+  // the token it computed its figures and the allowance's cap with; the
+  // panel asks only while that is the wallet's token for this entry.
+  test("a card whose token changed: refused with nothing asked, checked against main's entry", async () => {
+    detectOn(42, { id: 8310 });
+    const asset = { chainId: 8453, address: USDC, decimals: 18 };
+    mockAssetCurrent.mockClear();
+    mockAssetCurrent.mockReturnValueOnce(false);
+    expect(() =>
+      paymentApprovalRequest(CHROME, { webContentsId: 42, detectionId: 'req-8310', acceptIndex: 0, grant: { capAmount: '10000000000000000000', windowSeconds: 86400 } }, { asset })
+    ).toThrow(expect.objectContaining({ code: 'ASSET_CHANGED' }));
+    // Judged against the entry main holds: its chain and contract.
+    const [entry] = v2Detected().requirements.accepts;
+    expect(mockAssetCurrent).toHaveBeenCalledWith(asset, { chainId: 8453, contract: entry.asset.toLowerCase() });
   });
 
   test('a subresource\'s is judged by the awaiting detection\'s tab, not the one named', async () => {

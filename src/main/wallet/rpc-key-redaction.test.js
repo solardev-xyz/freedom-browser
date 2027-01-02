@@ -149,6 +149,7 @@ async function loadWalletIpc(extraMocks = {}) {
   const ipcMain = createIpcMainMock();
   const keysCore = simulatedRpcKeysCore();
   const { mod } = loadMainModule(require.resolve('./wallet-ipc'), {
+    coreBuiltins: true,
     ipcMain,
     userDataDir,
     extraMocks: {
@@ -400,6 +401,7 @@ describe("a page's chain read whose error quotes a key (0013 (e), PRF-6(e))", ()
       JSON.stringify({ alchemy: { apiKey: KEY, enabled: true, addedAt: 1 } })
     );
     loadMainModule(require.resolve('../page/page-requests'), {
+      coreBuiltins: true,
       userDataDir,
       extraMocks: {
         [require.resolve('../core/vault-backend')]: () => ({ vaultBackend: { secrets: keysCore.secrets } }),
@@ -532,6 +534,7 @@ describe("the wallet handlers' own redaction", () => {
     const ipcMain = createIpcMainMock();
     const keysCore = simulatedRpcKeysCore();
     const { mod } = loadMainModule(require.resolve('./intent-ipc'), {
+      coreBuiltins: true,
       ipcMain,
       userDataDir,
       extraMocks: {
@@ -572,6 +575,7 @@ describe('redactedHandler', () => {
     await writePool([{ keyed: true, status: 403 }]);
     const keysCore = simulatedRpcKeysCore();
     ({ redactedHandler } = loadMainModule(require.resolve('./rpc-errors'), {
+      coreBuiltins: true,
       userDataDir,
       extraMocks: {
         [require.resolve('../core/vault-backend')]: () => ({
@@ -791,6 +795,7 @@ describe('no renderer channel returns an RPC API key (0013, PRF-6(e))', () => {
     const ipcMain = createIpcMainMock();
     const send = jest.fn();
     const { mod } = loadMainModule(require.resolve('../networks/network-ipc'), {
+      coreBuiltins: true,
       ipcMain,
       userDataDir,
       webContents: { getAllWebContents: jest.fn(() => [{ send }]) },

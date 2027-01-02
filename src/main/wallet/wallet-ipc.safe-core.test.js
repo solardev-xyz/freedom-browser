@@ -8,6 +8,15 @@
  * safe/core-sends.test.js's.
  */
 
+// The wallet's token snapshot (token-registry.js, freedom-core #784): every
+// token a send names is current, but where a test says otherwise
+// (`mockAssets.current`). The check's own cases: wallet-ipc.test.js.
+const mockAssets = { current: () => true };
+jest.mock('../token-registry', () => ({
+  ...jest.requireActual('../token-registry'),
+  assetCurrent: (...args) => mockAssets.current(...args),
+}));
+
 jest.mock('electron', () => ({
   ipcMain: { handle: jest.fn() },
   webContents: { fromId: jest.fn(() => null) },
@@ -107,9 +116,36 @@ describe('on the core', () => {
       safeIndex: 7,
       request: PAYLOAD,
       approvals: mockWalletApprovals,
+      // The asset check on the user's approval, before the core mints
+      // (freedom-core #784).
+      beforeMint: expect.any(Function),
     });
     // Main minted nothing of its own: the legacy form never.
     expect(mockApprovals.calls.filter((call) => call.method === 'approval.issue')).toEqual([]);
+  });
+
+  // freedom-core #784: the Safe send's amount in a token's units is asked
+  // only while that token is the wallet's, and minted only while it still is.
+  test("a Safe send whose token changed: nothing asked, or nothing minted on the approval", async () => {
+    const asset = { chainId: 100, address: null, decimals: 18 };
+    mockAssets.current = () => false;
+    try {
+      const refused = await handlers['wallet:confirm-signing']({ sender: CHROME }, 'safe-send', 7, PAYLOAD, { asset });
+      expect(refused).toMatchObject({ success: false, code: 'ASSET_CHANGED' });
+      expect(transactions.confirmSafeSend).not.toHaveBeenCalled();
+      // Current when asked, changed by the approval: the hook refuses the mint.
+      let current = true;
+      mockAssets.current = () => current;
+      transactions.confirmSafeSend.mockImplementationOnce(async ({ beforeMint }) => {
+        current = false;
+        beforeMint();
+        return { approved: true, token: 'tok', expiresAt: 9 };
+      });
+      const late = await handlers['wallet:confirm-signing']({ sender: CHROME }, 'safe-send', 7, PAYLOAD, { asset });
+      expect(late).toMatchObject({ success: false, code: 'ASSET_CHANGED' });
+    } finally {
+      mockAssets.current = () => true;
+    }
   });
 
   test('a refusal keeps its code: the panel\'s, the core\'s, and a locked vault as VAULT_LOCKED', async () => {

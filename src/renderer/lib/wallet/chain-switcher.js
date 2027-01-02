@@ -123,15 +123,17 @@ async function renderChainList() {
 
   // Refresh the chain set first — a chain may have been added or removed
   // on the settings page since the wallet loaded.
-  const [, availableResult] = await Promise.all([
+  const [registry, availableResult] = await Promise.all([
     loadChainRegistry(),
     window.networks.getAvailableChains(),
   ]);
 
   // If the selected chain was removed, fall back to "All Chains" so the
-  // header and asset list don't keep filtering on a chain that's gone.
+  // header and asset list don't keep filtering on a chain that's gone. A
+  // registry main couldn't give (no built-in list yet: freedom-core #784)
+  // removed nothing: the selection stays.
   const selected = walletState.selectedChainId;
-  if (selected !== null && !walletState.registeredChains[selected]) {
+  if (registry?.ok !== false && selected !== null && !walletState.registeredChains[selected]) {
     writeSelectedChain(null);
     updateChainSwitcherDisplay();
     renderAssetList();

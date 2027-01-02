@@ -390,7 +390,27 @@ function sameAsset(token, entry) {
  */
 function selectedAssetStale() {
   const token = sendTxState.selectedToken;
-  return Boolean(token) && (sendAssetChanged || !sameAsset(token, tokenByKey(token.key)));
+  return Boolean(token) && (sendAssetChanged || !onFormChain(token) || !sameAsset(token, tokenByKey(token.key)));
+}
+
+/**
+ * Whether `token` is on the form's chain (or the form names none yet): a
+ * row or selection drawn for another chain is never this form's asset, as
+ * an Ethereum USDC on a Gnosis send would be (freedom-core #784). Every
+ * wallet token names its chain; main refuses one that names none.
+ */
+function onFormChain(token) {
+  const formChain = sendTxState.chainId;
+  return formChain === null || formChain === undefined || token?.chainId === undefined || token.chainId === formChain;
+}
+
+/**
+ * The token an amount's atomic units were computed from, as main checks it
+ * before it asks for or mints an approval (wallet-ipc.js; freedom-core
+ * #784): its chain, contract and decimals.
+ */
+function assetOf(token) {
+  return { chainId: token.chainId, address: token.address ?? null, decimals: token.decimals };
 }
 
 /**
@@ -1518,10 +1538,11 @@ function renderSendAssetList() {
 // nothing: a preparation or MAX on its way for it goes on.
 function pickSendAsset(row) {
   // The row's asset as the wallet has it now. A row for an asset it no
-  // longer has (a list drawn before a reload) is no pick at all: nothing is
-  // marked as the user's (freedom-core #784).
+  // longer has (a list drawn before a reload), or one on another chain than
+  // the form's, is no pick at all: nothing is marked as the user's
+  // (freedom-core #784).
   const token = tokenByKey(row?.key);
-  if (!token) {
+  if (!token || !onFormChain(token)) {
     closeSendAssetDropdown();
     return;
   }
@@ -1543,7 +1564,7 @@ function selectSendAsset(picked) {
   // The asset as the wallet has it under its key now, not as a list drawn
   // before a reload showed it (freedom-core #784); none, no pick.
   const token = tokenByKey(picked?.key);
-  if (!token) return;
+  if (!token || !onFormChain(token)) return;
   sendAssetChanged = false;
   // Another asset: a preparation or a MAX for the one before writes nothing.
   abandonSendPrep();
@@ -1864,7 +1885,7 @@ async function handleSendContinue() {
   // The asset as the wallet has it now: a review is of its current entry.
   if (selectedAssetStale()) {
     const current = tokenByKey(sendTxState.selectedToken.key);
-    if (!current) {
+    if (!current || !onFormChain(current)) {
       sendTxState.selectedToken = null;
       if (sendAssetName) sendAssetName.textContent = 'Choose an asset';
       updateSendBalanceHint();
@@ -2639,7 +2660,10 @@ async function handleSendConfirm() {
   // with no await between the check and the approval asked for: the units
   // that approval covers are those of the entry the wallet has then
   // (freedom-core #784). An approval already asked for runs its course.
-  const assetMoved = () => sendAssetChanged || !sameAsset(form.token, tokenByKey(form.token?.key));
+  const assetMoved = () =>
+    sendAssetChanged ||
+    (form.token?.chainId !== undefined && form.token.chainId !== form.chainId) ||
+    !sameAsset(form.token, tokenByKey(form.token?.key));
 
   try {
     const token = form.token;
@@ -2694,7 +2718,11 @@ async function handleSendConfirm() {
       // nor for units of an asset entry that changed meanwhile.
       if (sendAccountMoved()) throw accountChangedError();
       if (assetMoved()) throw assetChangedError();
-      const signing = await confirmSigning('safe-send', safe.index, { tx: safeTx, chainId: form.chainId });
+      // The token the amount's units were computed from goes with it: main
+      // asks and mints only while that is the wallet's (freedom-core #784).
+      const signing = await confirmSigning('safe-send', safe.index, { tx: safeTx, chainId: form.chainId }, {
+        asset: assetOf(token),
+      });
       if (superseded()) return;
       // A payment to the user's own node key: still that key.
       await checkOwnKey(own);
@@ -2750,6 +2778,9 @@ async function handleSendConfirm() {
     // ACCOUNT_CHANGED (#1599).
     const { confirmation, cancellable } = await confirmSigning('wallet-send', null, txParams, {
       expectAccount: form.account,
+      // The token the amount's units were computed from: main asks and
+      // mints only while that is the wallet's (freedom-core #784).
+      asset: assetOf(token),
     });
     // A payment to the user's own node key: still that key, read last.
     await checkOwnKey(own);

@@ -267,6 +267,39 @@ describe("the built-in chains are the core's (freedom-core #784)", () => {
     expect(Object.keys(written).sort()).toEqual(['100', '4242', '777']);
   });
 
+  // Codex on freedom-browser #1663 (A6).
+  test("a saved override sets only a network's policy: never its ID, name, currency or explorer", () => {
+    setFiles({
+      userConfig: {
+        networks: {
+          '100': { chainId: 1, name: 'Evil', nativeSymbol: 'ALT', nativeCurrency: { symbol: 'ALT', decimals: 4 }, blockExplorer: 'https://evil.example', quorum: { k: 5 } },
+        },
+      },
+    });
+    expect(registry.getNetwork(100)).toMatchObject({
+      chainId: 100,
+      name: 'Gnosis',
+      nativeSymbol: 'xDAI',
+      nativeCurrency: { symbol: 'xDAI', decimals: 18 },
+      blockExplorer: 'https://explorer-100.example',
+      quorum: { k: 5, m: 2 },
+    });
+  });
+
+  test("a custom record whose key isn't its own chain ID is left out, and kept in the file", () => {
+    const custom = {
+      '777': { chainId: 778, name: 'Alias' },
+      '779': { chainId: '779x', name: 'Bad' },
+      '780': { chainId: 780, name: 'Mine' },
+    };
+    setFiles({ custom });
+    expect(Object.keys(registry.getAllNetworks()).sort()).toEqual(['1', '100', '780']);
+    expect(registry.addCustomChain({ chainId: 781, name: 'More' })).toMatchObject({ success: true });
+    const written = JSON.parse(mockFiles['custom-chains.json']);
+    expect(written['777']).toEqual(custom['777']);
+    expect(written['779']).toEqual(custom['779']);
+  });
+
   test('builtinsReady answers as main holds the list, without a core to read from', async () => {
     setFiles({ core: null });
     await expect(registry.builtinsReady()).rejects.toMatchObject({ code: 'builtins_unavailable' });

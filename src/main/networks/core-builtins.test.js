@@ -305,6 +305,26 @@ describe('each start of the core', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
+  // Codex on freedom-browser #1663 (A7): good, then a restart that fails,
+  // then one that answers the same list: the listeners hear the recovery.
+  test('a start that is ready after another failed tells the listeners, even with the same list', async () => {
+    const client = fakeClient(coreBuiltinsAnswer());
+    builtins.attachCore(client);
+    client.start();
+    await tick();
+    const listener = jest.fn();
+    builtins.onChange(listener);
+    client.exit();
+    client.start(OLD_HELLO);
+    await tick();
+    await expect(builtins.ready()).rejects.toMatchObject({ code: 'builtins_unsupported' });
+    client.exit();
+    client.start();
+    await tick();
+    await expect(builtins.ready()).resolves.toBeUndefined();
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
   test('incompatible and invalid answers stay failed: no later read', async () => {
     jest.useFakeTimers();
     const bad = coreBuiltinsAnswer();

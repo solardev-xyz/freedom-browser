@@ -12,10 +12,20 @@
  * desktop's own for one of them, by token key: its logo and a swap link.
  * The user's own tokens stay in custom-tokens.json (design 0013, Q14),
  * but one at a builtin token's address never shadows it: the core's
- * address and decimals decide the amount. It stays in the file. Until main
- * holds the core's list there is no token at all, the user's included, so
- * no entry of theirs decides an amount meanwhile, and none is added or
- * removed.
+ * address and decimals decide the amount. It stays in the file, as does
+ * one whose key isn't its own chain and address (`validCustom`), which is
+ * left out. Until main holds the core's list there is no token at all, the
+ * user's included, so no entry of theirs decides an amount meanwhile, and
+ * none is added or removed.
+ *
+ * **One versioned snapshot.** The merged map has a version, which goes up
+ * whenever it changes: the core's list adopted, a custom token added or
+ * removed. Each change is told to every window (`tokens:changed`) and to
+ * main's own readers (`onTokensChanged`: the Agent, the balance cache).
+ * Every approval of an amount names the token its atomic units were
+ * computed from (chain, address, decimals), and main refuses it, before
+ * anything is minted, unless that is the token in the snapshot now, on the
+ * request's chain (`assetCurrent`, `ASSET_CHANGED`).
  */
 
 const { app, ipcMain } = require('electron');
@@ -31,10 +41,23 @@ const coreBuiltins = require('./networks/core-builtins');
 // core's builtin list changes (its first read at each start).
 let tokens = {};
 let initialized = false;
+// The snapshot's version and its text, to tell a change from none.
+let version = 0;
+let snapshotText = null;
+const changeListeners = new Set();
 
+// The core's list changed (or a start recovered): merged again now, so the
+// windows and main's readers hear of it at once.
 coreBuiltins.onChange(() => {
   initialized = false;
+  initRegistry();
 });
+
+/** What an approval of an amount answers when its token isn't the
+ * snapshot's any more: nothing is minted, and the user reviews again. */
+const ASSET_CHANGED = 'ASSET_CHANGED';
+const ASSET_CHANGED_ERROR =
+  "This token's details changed since it was reviewed, so nothing was approved. Review it again.";
 
 // Desktop's own for the builtin tokens: logos and swap links.
 function getBuiltinTokensPath() {
@@ -91,22 +114,99 @@ function builtinTokens() {
   return out;
 }
 
+/**
+ * Whether a stored custom token may be merged: its key is its own chain
+ * and address, as getTokenKey writes them (no alias of another token), on
+ * a chain ID that is one, with decimals an amount can be computed with.
+ */
+function validCustom(key, value) {
+  if (!value || typeof value !== 'object') return false;
+  const { chainId, address = null, decimals, symbol } = value;
+  if (!Number.isSafeInteger(chainId) || chainId <= 0) return false;
+  if (address !== null && typeof address !== 'string') return false;
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) return false;
+  if (typeof symbol !== 'string' || !symbol) return false;
+  return key === getTokenKey(chainId, address);
+}
+
+/** The snapshot changed (or not): its version goes up, and everyone hears. */
+function publish() {
+  const text = JSON.stringify(tokens);
+  if (text === snapshotText) return;
+  snapshotText = text;
+  version += 1;
+  for (const listener of changeListeners) {
+    try {
+      listener(version);
+    } catch (err) {
+      console.error('[TokenRegistry] A change listener failed:', err?.message || err);
+    }
+  }
+  const all = require('electron').webContents?.getAllWebContents?.() ?? [];
+  for (const contents of all) {
+    try {
+      contents.send('tokens:changed', { version });
+    } catch {
+      // A window going away.
+    }
+  }
+}
+
 function initRegistry() {
   if (initialized) return;
   if (!coreBuiltins.hasList()) {
     // Merged once the list comes (onChange, above).
     tokens = {};
+    publish();
     return;
   }
   const builtin = builtinTokens();
   const customTokens = loadJsonFile(getCustomTokensPath(), {});
   tokens = { ...builtin };
-  for (const [rawKey, value] of Object.entries(customTokens)) {
+  for (const [rawKey, value] of Object.entries(customTokens || {})) {
     const key = normalizeTokenKey(rawKey);
-    if (!Object.hasOwn(builtin, key)) tokens[key] = value;
+    if (Object.hasOwn(builtin, key)) continue;
+    if (!validCustom(key, value)) {
+      console.warn(`[TokenRegistry] A custom token under ${key.slice(0, 80)} isn't its own chain and address, or has no decimals: left out, kept in the file`);
+      continue;
+    }
+    tokens[key] = value;
   }
   initialized = true;
+  publish();
   console.log(`[TokenRegistry] Initialized with ${Object.keys(tokens).length} tokens`);
+}
+
+/** The snapshot's version now. */
+function tokensVersion() {
+  initRegistry();
+  return version;
+}
+
+/** `listener(version)` after each change to the snapshot. */
+function onTokensChanged(listener) {
+  if (typeof listener === 'function') changeListeners.add(listener);
+}
+
+/**
+ * Whether `asset`, the token an amount's atomic units were computed from
+ * (`{ chainId, address, decimals }`, address null for a chain's native
+ * currency), is the snapshot's token now, with those decimals; on
+ * `chainId`, the chain the request pays on, when given; and, when
+ * `contract` is given, the token at that contract (a string: an ERC-20
+ * transfer's target; null: the chain's native currency).
+ */
+function assetCurrent(asset, { chainId, contract } = {}) {
+  if (!asset || typeof asset !== 'object' || !Number.isSafeInteger(asset.chainId)) return false;
+  if (chainId !== undefined && Number(chainId) !== asset.chainId) return false;
+  const address = asset.address ?? null;
+  if (address !== null && typeof address !== 'string') return false;
+  if (contract !== undefined) {
+    const same = contract === null ? address === null : typeof contract === 'string' && address?.toLowerCase() === contract.toLowerCase();
+    if (!same) return false;
+  }
+  const token = getToken(getTokenKey(asset.chainId, address));
+  return Boolean(token) && token.chainId === asset.chainId && token.decimals === asset.decimals;
 }
 
 // custom-tokens.json replaced whole (lib/atomic-file.js, design 0013's set
@@ -155,18 +255,24 @@ function addCustomToken(token) {
   initRegistry();
   if (!token.chainId) return { success: false, error: 'Chain ID is required' };
   if (!token.symbol) return { success: false, error: 'Token symbol is required' };
+  const chainId = Number(token.chainId);
+  if (!Number.isSafeInteger(chainId) || chainId <= 0) return { success: false, error: 'Chain ID is required' };
+  if (!Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > 36) {
+    return { success: false, error: 'Token decimals are required' };
+  }
 
-  const key = getTokenKey(token.chainId, token.address);
+  const key = getTokenKey(chainId, token.address);
   if (Object.hasOwn(builtinTokens(), key)) {
     return { success: false, error: 'Cannot override built-in token' };
   }
 
   const customTokens = loadJsonFile(getCustomTokensPath(), {});
-  customTokens[key] = { ...token, builtin: false };
+  customTokens[key] = { ...token, chainId, address: token.address ?? null, builtin: false };
   if (!saveCustomTokens(customTokens)) {
     return { success: false, error: 'Failed to save custom token' };
   }
   tokens[key] = customTokens[key];
+  publish();
   return { success: true, token: tokens[key], key };
 }
 
@@ -183,7 +289,8 @@ function removeCustomToken(key) {
   if (!saveCustomTokens(customTokens)) {
     return { success: false, error: 'Failed to save changes' };
   }
-  delete tokens[key];
+  delete tokens[normalizeTokenKey(String(key))];
+  publish();
   return { success: true };
 }
 
@@ -199,8 +306,9 @@ async function withBuiltins(answer) {
 }
 
 function registerTokenRegistryIpc() {
+  // The snapshot's version goes with it: a window keeps the newest it has.
   ipcMain.handle('tokens:get-tokens', (_event, chainId) =>
-    withBuiltins(() => ({ success: true, tokens: getTokens(chainId) }))
+    withBuiltins(() => ({ success: true, tokens: getTokens(chainId), version: tokensVersion() }))
   );
 
   ipcMain.handle('tokens:get-token', (_event, key) =>
@@ -218,6 +326,11 @@ function registerTokenRegistryIpc() {
 }
 
 module.exports = {
+  ASSET_CHANGED,
+  ASSET_CHANGED_ERROR,
+  assetCurrent,
+  onTokensChanged,
+  tokensVersion,
   initRegistry,
   normalizeTokenKey,
   getTokens,

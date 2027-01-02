@@ -14,7 +14,7 @@ import { truncateAddress, timeAgo } from './wallet/wallet-utils.js';
 import { describeRadicleIdentity } from './wallet/radicle-identity.js';
 
 // Submodule imports
-import { initBalanceDisplay, loadChainRegistry, refreshBalances, renderAssetList, loadCachedBalances, startBalanceRefresh } from './wallet/balance-display.js';
+import { initBalanceDisplay, loadChainRegistry, refreshBalances, renderAssetList, loadCachedBalances, startBalanceRefresh, forgetBalances } from './wallet/balance-display.js';
 import { initNodeStatus } from './wallet/node-status.js';
 import { initRpcSettings } from './wallet/rpc-settings.js';
 import { initDappConnect, updateConnectionBanner } from './wallet/dapp-connect.js';
@@ -156,13 +156,21 @@ export function initWalletUi() {
   // The chains or tokens changed in main: the settings page's, or the
   // identity core's built-in list, which comes at its start (freedom-core
   // #784). The registry is read again, and the balances with it.
-  window.addEventListener?.('settings:updated', (event) => {
-    if (event?.detail?.networkConfigUpdated !== true) return;
+  const reread = () =>
     loadChainRegistry().then(() => {
       updateChainSwitcherDisplay();
       renderAssetList();
       refreshBalances(true);
     });
+  window.addEventListener?.('settings:updated', (event) => {
+    if (event?.detail?.networkConfigUpdated === true) reread();
+  });
+  // A new token snapshot in main (token-registry.js): the balances shown
+  // were read with the tokens before, so they go at once, and are read
+  // again with the new ones.
+  window.addEventListener?.('tokens:changed', () => {
+    forgetBalances();
+    reread();
   });
 
   // Setup coordinator event listeners

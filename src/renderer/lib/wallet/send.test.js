@@ -462,7 +462,7 @@ async function loadSendScreen({
     if (entry) return { key, ...entry };
     const listed = [undefined, ...chains.map((chain) => chain.chainId)]
       .flatMap((chainId) => display.getTokensWithBalance(chainId) || []);
-    return listed.find((asset) => asset?.key === key) ?? null;
+    return listed.find((found) => found?.key === key) ?? null;
   });
   jest.doMock('./balance-display.js', () => display);
   jest.doMock('../tabs.js', () => ({ createTab: jest.fn() }));
@@ -508,6 +508,8 @@ describe('send screen sidebar ownership', () => {
     const [txParams, , authorization] = window.wallet.sendTransaction.mock.calls[0];
     expect(window.wallet.confirmSigning).toHaveBeenCalledWith('wallet-send', null, txParams, {
       expectAccount: { index: 0, address: ADDRESS },
+      // The token the amount's units were computed from (freedom-core #784).
+      asset: expect.objectContaining({ address: null, decimals: 18 }),
     });
     expect(authorization).toEqual({ confirmation: 'confirm-token' });
 
@@ -745,6 +747,55 @@ describe('send screen sidebar ownership', () => {
       expect(window.wallet.parseAmount).toHaveBeenLastCalledWith('1', 6);
     });
 
+    // Codex on freedom-browser #1663 (A3): a row drawn for Ethereum on a
+    // Gnosis send is no pick, and nothing is approved for chain 100 at
+    // Ethereum's contract.
+    test("a stale Ethereum row on a Gnosis send picks nothing", async () => {
+      const xdai = { key: '100:native', chainId: 100, address: null, symbol: 'xDAI', decimals: 18 };
+      const usdcEth = { key: `1:${USDC.toLowerCase()}`, chainId: 1, address: USDC, symbol: 'USDC', decimals: 6 };
+      const screen = await loadSendScreen({
+        chains: [{ chainId: 100, name: 'Gnosis' }, { chainId: 1, name: 'Ethereum' }],
+        token: xdai,
+        extraTokens: [usdcEth],
+      });
+      const { mod, state, elements } = screen;
+      const { key: _x, ...xdaiEntry } = xdai;
+      const { key: _u, ...usdcEntry } = usdcEth;
+      state.walletState.registeredTokens = { [xdai.key]: xdaiEntry, [usdcEth.key]: usdcEntry };
+      state.walletState.currentBalances = { [xdai.key]: { formatted: '5', raw: '5000000000000000000' }, [usdcEth.key]: { formatted: '5', raw: '5000000' } };
+      await mod.openSend({ chainId: 100, tokenKey: xdai.key, recipient: ADDRESS, amount: '1' });
+      elements['send-asset-btn'].dispatch('click');
+      elements['send-asset-list'].children.at(-1).dispatch('click');
+      expect(elements['send-asset-name'].textContent).toBe('xDAI');
+      elements['send-continue-btn'].dispatch('click');
+      for (let i = 0; i < 4; i += 1) await flush();
+      expect(window.wallet.parseAmount).toHaveBeenLastCalledWith('1', 18);
+      elements['send-confirm-btn'].dispatch('click');
+      await flush();
+      await flush();
+      const [, , txParams, options] = window.wallet.confirmSigning.mock.calls[0];
+      expect(options.asset).toEqual({ chainId: 100, address: null, decimals: 18 });
+      expect(txParams.chainId).toBe(100);
+      expect(txParams.to).not.toBe(USDC);
+    });
+
+    // Codex on freedom-browser #1663 (A2): main refuses an approval whose
+    // token changed while the window's list was still being read again.
+    test("main's refusal of a changed token shows as not sent, and nothing is signed", async () => {
+      const { elements } = await reviewing();
+      window.wallet.confirmSigning.mockResolvedValueOnce({
+        success: false,
+        code: 'ASSET_CHANGED',
+        error: "This token's details changed since it was reviewed, so nothing was approved. Review it again.",
+      });
+      elements['send-confirm-btn'].dispatch('click');
+      await flush();
+      await flush();
+      expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+      expect(elements['send-error-view'].classList.contains('hidden')).toBe(false);
+      expect(elements['send-error-text'].textContent).toMatch(/details changed/);
+    });
+
     test('an entry read again as it was leaves the review', async () => {
       const { state, elements, registryListeners, entry } = await reviewing();
       state.walletState.registeredTokens = { [key]: { ...entry } };
@@ -927,7 +978,7 @@ describe('send screen sidebar ownership', () => {
     window.wallet.confirmSigning = jest.fn((kind) => (kind === 'safe-send' ? new Promise((resolve) => (approve = resolve)) : Promise.resolve({ success: true, token: 't' })));
     await confirmFromReview(mod, elements);
     for (let i = 0; i < 4; i += 1) await flush();
-    expect(window.wallet.confirmSigning).toHaveBeenCalledWith('safe-send', 7, expect.anything());
+    expect(window.wallet.confirmSigning).toHaveBeenCalledWith('safe-send', 7, expect.anything(), { asset: expect.objectContaining({ decimals: 18 }) });
     mod.closeSend();
     await mod.openSend(OTHER_FORM);
     approve({ success: true, token: 'safe-token' });
@@ -2175,7 +2226,7 @@ describe('send review: the fee check at confirmation (design 0005, A)', () => {
       expect.any(Object)
     );
     // No answer to the fee check goes along: only the reviewed account (#1599).
-    expect(window.wallet.confirmSigning.mock.calls[0][3]).toEqual({ expectAccount: { index: 0, address: ADDRESS } });
+    expect(window.wallet.confirmSigning.mock.calls[0][3]).toEqual({ expectAccount: { index: 0, address: ADDRESS }, asset: expect.objectContaining({ address: null, decimals: 18 }) });
   });
 
   // Review of #794, round 1: a press before main's verdict arrives signs
@@ -2250,7 +2301,7 @@ describe('send review: the fee check at confirmation (design 0005, A)', () => {
     expect(window.wallet.confirmSigning).toHaveBeenCalledTimes(1);
     expect(window.wallet.confirmSigning.mock.calls[0][0]).toBe('wallet-send');
     // No answer to the fee check goes along: only the reviewed account (#1599).
-    expect(window.wallet.confirmSigning.mock.calls[0][3]).toEqual({ expectAccount: { index: 0, address: ADDRESS } });
+    expect(window.wallet.confirmSigning.mock.calls[0][3]).toEqual({ expectAccount: { index: 0, address: ADDRESS }, asset: expect.objectContaining({ address: null, decimals: 18 }) });
     expect(elements['send-confirm-btn'].textContent).toBe('Confirm & Send');
     expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
   });
@@ -2279,7 +2330,7 @@ describe('send review: the fee check at confirmation (design 0005, A)', () => {
     await confirm(elements);
     expect(window.wallet.confirmSigning).toHaveBeenCalledTimes(2);
     // No answer to the fee check goes along: only the reviewed account (#1599).
-    expect(window.wallet.confirmSigning.mock.calls[1][3]).toEqual({ expectAccount: { index: 0, address: ADDRESS } });
+    expect(window.wallet.confirmSigning.mock.calls[1][3]).toEqual({ expectAccount: { index: 0, address: ADDRESS }, asset: expect.objectContaining({ address: null, decimals: 18 }) });
     expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
   });
 });
@@ -3706,6 +3757,7 @@ describe('round 19: one account per Send, from open to result', () => {
     await settle();
     expect(window.wallet.confirmSigning).toHaveBeenCalledWith('wallet-send', null, expect.any(Object), {
       expectAccount: { index: WALLET_A.index, address: WALLET_A.address },
+      asset: expect.objectContaining({ decimals: 18 }),
     });
     expect(askedFor).toEqual([]);
     expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
@@ -3823,7 +3875,7 @@ describe('round 19: one account per Send, from open to result', () => {
     await continueToReview(ctx.elements);
     ctx.elements['send-confirm-btn'].dispatch('click');
     await settle();
-    expect(window.wallet.confirmSigning).toHaveBeenCalledWith('safe-send', SAFE.index, expect.anything());
+    expect(window.wallet.confirmSigning).toHaveBeenCalledWith('safe-send', SAFE.index, expect.anything(), { asset: expect.objectContaining({ decimals: 18 }) });
     // A fresh Send, its draft up, while the first Confirm's approval is asked.
     await ctx.mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
     expect(shown(ctx.elements, 'send-input-view')).toBe(true);

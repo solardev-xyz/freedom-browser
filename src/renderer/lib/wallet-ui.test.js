@@ -519,3 +519,19 @@ test('a network config change in main reads the registry and the balances again'
   expect(display.loadChainRegistry).toHaveBeenCalledTimes(1);
   expect(display.refreshBalances).toHaveBeenLastCalledWith(true);
 });
+
+// Codex on freedom-browser #1663 (A2, A5): a new token snapshot in main drops
+// the balances shown at once, and reads the registry and balances again.
+test('a new token snapshot forgets the balances shown, then reads everything again', async () => {
+  const { init } = await loadWalletUi();
+  const windowListeners = {};
+  window.addEventListener = jest.fn((type, fn) => (windowListeners[type] = fn));
+  await init(identityStatus);
+  const display = stubs['./wallet/balance-display.js'];
+  display.loadChainRegistry.mockClear();
+  windowListeners['tokens:changed']({ detail: { version: 7 } });
+  expect(display.forgetBalances).toHaveBeenCalledTimes(1);
+  for (let i = 0; i < 3; i += 1) await Promise.resolve();
+  expect(display.loadChainRegistry).toHaveBeenCalledTimes(1);
+  expect(display.refreshBalances).toHaveBeenLastCalledWith(true);
+});

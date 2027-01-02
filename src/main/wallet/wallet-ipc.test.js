@@ -1,3 +1,12 @@
+// The wallet's token snapshot (token-registry.js, freedom-core #784): every
+// token a send names is current, but where a test says otherwise
+// (`mockAssets.current`). The check's own cases: wallet-ipc.test.js.
+const mockAssets = { current: () => true };
+jest.mock('../token-registry', () => ({
+  ...jest.requireActual('../token-registry'),
+  assetCurrent: (...args) => mockAssets.current(...args),
+}));
+
 jest.mock('electron', () => ({
   ipcMain: { handle: jest.fn() },
   webContents: { fromId: jest.fn(() => null) },
@@ -667,6 +676,45 @@ describe('signing handlers require a main-side confirmation', () => {
       // The page kinds stay refused, unasked.
       expect(await handlers['wallet:confirm-signing'](chromeEvent, 'dapp-send', 0, TX)).toMatchObject({ success: false, code: 'SIGNING_NOT_CONFIRMED' });
       expect(asked).toHaveLength(before);
+    });
+
+    // freedom-core #784 (Codex on freedom-browser #1663, A2): a send names
+    // the token its atomic units were computed from; main asks for it only
+    // while that is the wallet's token now, and mints only while it still is.
+    test("a send whose token changed: refused before it is asked, or on the approval before anything is minted", async () => {
+      const asked = [];
+      let current = true;
+      mockAssets.current = jest.fn(() => current);
+      mockWalletApprovals = {
+        confirm: jest.fn(async (request, onApproved) => {
+          asked.push(request);
+          // The list changes while the panel is up.
+          current = false;
+          return { ...(await onApproved()), approved: true };
+        }),
+      };
+      try {
+        const chromeEvent = { sender: { id: 501 } };
+        const asset = { chainId: TX.chainId, address: null, decimals: 18 };
+        const tokensBefore = outstanding();
+        const late = await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, TX, { asset });
+        expect(late).toMatchObject({ success: false, code: 'ASSET_CHANGED', error: expect.stringContaining('details changed') });
+        expect(asked).toHaveLength(1);
+        expect(outstanding()).toBe(tokensBefore);
+        // Asked with the send's chain and, for a native send, no contract.
+        expect(mockAssets.current).toHaveBeenCalledWith(asset, { chainId: TX.chainId, contract: undefined });
+        // Already changed: nothing is asked at all.
+        const refused = await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, TX, { asset });
+        expect(refused).toMatchObject({ success: false, code: 'ASSET_CHANGED' });
+        expect(asked).toHaveLength(1);
+        // An ERC-20's transfer is checked against its contract.
+        mockAssets.current.mockClear();
+        const usdc = { chainId: 100, address: '0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83', decimals: 6 };
+        await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, { ...TX, chainId: 100, to: usdc.address }, { asset: usdc });
+        expect(mockAssets.current).toHaveBeenCalledWith(usdc, { chainId: 100, contract: usdc.address });
+      } finally {
+        mockAssets.current = () => true;
+      }
     });
   });
 

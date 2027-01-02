@@ -250,8 +250,46 @@ describe('reads that fail, and the registry arriving last', () => {
     expect(heard).toEqual([tokens]);
     // A refusal (no built-in list) changes nothing, and tells no one.
     window.tokens.getTokens = jest.fn(async () => ({ success: false, error: 'no list' }));
-    await loadChainRegistry();
+    await expect(loadChainRegistry()).resolves.toEqual({ ok: false, error: 'no list' });
     expect(heard).toEqual([tokens]);
+  });
+
+  // Codex on freedom-browser #1663 (A2): two reads that cross never put an
+  // older snapshot back over a newer one.
+  test('an answer older than the snapshot installed changes nothing', async () => {
+    const six = { '1:0xusdc': { chainId: 1, address: '0xusdc', symbol: 'USDC', decimals: 6 } };
+    const eighteen = { '1:0xusdc': { chainId: 1, address: '0xusdc', symbol: 'USDC', decimals: 18 } };
+    global.window = {
+      networks: { getChains: jest.fn(async () => ({ success: true, chains: {} })) },
+      tokens: { getTokens: jest.fn(async () => ({ success: true, tokens: six, version: 1000 })) },
+    };
+    await loadChainRegistry();
+    expect(walletState.registeredTokens).toBe(six);
+    window.tokens.getTokens = jest.fn(async () => ({ success: true, tokens: eighteen, version: 999 }));
+    await loadChainRegistry();
+    expect(walletState.registeredTokens).toBe(six);
+  });
+
+  // Codex on freedom-browser #1663 (A7): a refusal is said, not shown as an
+  // empty or loading list; a later read hides it.
+  test("a refused registry says it's unavailable, and a later read takes that back", async () => {
+    const text = { textContent: '' };
+    const box = { classList: { hidden: true, add() { this.hidden = true; }, remove() { this.hidden = false; }, contains(c) { return c === 'hidden' && this.hidden; } } };
+    global.document = { getElementById: (id) => (id === 'balance-error' ? box : id === 'balance-error-text' ? text : null), hidden: false };
+    const { initBalanceDisplay } = await import('./balance-display.js');
+    initBalanceDisplay();
+    global.window = {
+      networks: { getChains: jest.fn(async () => ({ success: false, error: 'The identity core is too old' })) },
+      tokens: { getTokens: jest.fn(async () => ({ success: false, error: 'The identity core is too old' })) },
+    };
+    await loadChainRegistry();
+    expect(box.classList.contains('hidden')).toBe(false);
+    expect(text.textContent).toContain('unavailable: The identity core is too old');
+    window.networks.getChains = jest.fn(async () => ({ success: true, chains: {} }));
+    window.tokens.getTokens = jest.fn(async () => ({ success: true, tokens: {}, version: 2000 }));
+    await loadChainRegistry();
+    expect(box.classList.contains('hidden')).toBe(true);
+    initBalanceDisplay();
   });
 });
 

@@ -126,8 +126,16 @@ export async function refreshBalances(forceRefresh = false) {
   }
 }
 
+// The newest token snapshot installed (main's version, token-registry.js):
+// an answer older than it, from two reads that crossed, changes nothing
+// (freedom-core #784).
+let registryVersion = 0;
+
 /**
- * Load chain registry data
+ * Load chain registry data. Resolves `{ ok, error }`: `ok` when both the
+ * chains and the tokens were read. Main refuses them without the identity
+ * core's built-in list; the wallet then says so, rather than show an empty
+ * or loading list, and keeps what it had (freedom-core #784).
  */
 export async function loadChainRegistry() {
   try {
@@ -141,14 +149,38 @@ export async function loadChainRegistry() {
     }
 
     if (tokensResult.success) {
-      walletState.registeredTokens = tokensResult.tokens;
-      registryListeners.forEach((fn) => fn());
+      const version = Number.isSafeInteger(tokensResult.version) ? tokensResult.version : null;
+      if (version === null || version >= registryVersion) {
+        if (version !== null) registryVersion = version;
+        walletState.registeredTokens = tokensResult.tokens;
+        registryListeners.forEach((fn) => fn());
+      }
     }
+    const ok = Boolean(chainsResult.success && tokensResult.success);
+    const error = ok ? null : (!chainsResult.success && chainsResult.error) || tokensResult.error || 'unavailable';
+    showRegistryUnavailable(error);
     // The assets known now: what waited on them with the balances already
     // shown (a Send form's asset) picks again (#1599).
     if (balancesKnown()) balanceListeners.forEach((fn) => fn());
+    return { ok, error };
   } catch (err) {
     console.error('[WalletUI] Failed to load chain registry:', err);
+    showRegistryUnavailable(err?.message || 'unavailable');
+    return { ok: false, error: err?.message || 'unavailable' };
+  }
+}
+
+/** The wallet's chains and tokens couldn't be read (`error`), said under
+ * the asset list; none (null) hides it. */
+function showRegistryUnavailable(error) {
+  if (!balanceErrorEl) return;
+  const text = document.getElementById?.('balance-error-text');
+  if (error) {
+    if (text) text.textContent = `The wallet's chains and tokens are unavailable: ${error}`;
+    balanceErrorEl.classList.remove('hidden');
+  } else if (text?.textContent?.startsWith("The wallet's chains and tokens are unavailable")) {
+    text.textContent = '';
+    balanceErrorEl.classList.add('hidden');
   }
 }
 

@@ -64,6 +64,11 @@ jest.mock('../wallet/balance-service', () => ({
 jest.mock('../webrequest-dispatcher', () => ({ registerWebRequestHandler: jest.fn() }));
 // Every asset is in the wallet's token list (#1590).
 jest.mock('../token-registry', () => ({
+  // Every token a card names is the wallet's now (freedom-core #784; the
+  // check itself: token-registry.test.js, wallet-ipc.test.js).
+  assetCurrent: () => true,
+  ASSET_CHANGED: 'ASSET_CHANGED',
+  ASSET_CHANGED_ERROR: 'changed',
   getToken: () => ({ symbol: 'USDC', decimals: 6 }),
   getTokenKey: (c, a) => `${c}:${a}`,
   // The wallet's tokens: Base's USDC, and Base's native coin, which a cap's

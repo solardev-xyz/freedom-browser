@@ -149,7 +149,7 @@ const FEE_CHECKED_KINDS = new Set([
  * token minted. A refusal keeps its code: the core's (SAFE_*, VAULT_LOCKED's
  * `vault_locked`), the document's, or SIGNING_NOT_CONFIRMED.
  */
-async function confirmCoreSafeSend(sender, safeIndex, payload) {
+async function confirmCoreSafeSend(sender, safeIndex, payload, beforeMint) {
   try {
     const { confirmSafeSend } = require('./safe/safe-transactions');
     const outcome = await confirmSafeSend({
@@ -157,6 +157,7 @@ async function confirmCoreSafeSend(sender, safeIndex, payload) {
       safeIndex,
       request: payload,
       approvals: require('../approvals/wallet-approvals').getWalletApprovals(),
+      beforeMint,
     });
     if (!outcome.approved) return { success: false, error: outcome.error, code: outcome.code };
     return { success: true, token: outcome.token, expiresAt: outcome.expiresAt };
@@ -165,6 +166,28 @@ async function confirmCoreSafeSend(sender, safeIndex, payload) {
     return { success: false, error: err.message, ...(typeof code === 'string' ? { code } : {}) };
   }
 }
+
+/**
+ * The wallet's own sends name the token their amount's atomic units were
+ * computed from (`options.asset`: `{ chainId, address, decimals }`), and
+ * are asked and minted only while that is the wallet's token now, on the
+ * send's chain, and an ERC-20's transfer goes to its contract
+ * (freedom-core #784: the core's list can take a token's place while the
+ * chrome reviews). Throws the `ASSET_CHANGED` refusal otherwise; checked
+ * before anything is asked and again on the user's approval, before the
+ * token is minted. An approval already given is never touched.
+ */
+function assertAssetCurrent(kind, payload, asset) {
+  const tokens = require('../token-registry');
+  const to = kind === CONFIRM_KINDS.SAFE_SEND ? payload?.tx?.to : payload?.to;
+  // An ERC-20's transfer goes to its contract; a native send to anyone.
+  const contract = asset?.address ? (typeof to === 'string' ? to : '') : undefined;
+  if (tokens.assetCurrent(asset, { chainId: payload?.chainId, contract })) return;
+  throw Object.assign(new Error(tokens.ASSET_CHANGED_ERROR), { code: tokens.ASSET_CHANGED });
+}
+
+/** The kinds whose approval carries an amount in a token's units. */
+const ASSET_KINDS = new Set([CONFIRM_KINDS.WALLET_SEND, CONFIRM_KINDS.SAFE_SEND]);
 
 /**
  * The account a token for `index` signs with, as the core answers it
@@ -733,8 +756,14 @@ function registerWalletIpc() {
       // The wallet's own Safe send (freedom-core design 0016, SAFE-3):
       // prepared by the core first, so its approval shows the SafeTx its
       // token binds (safe/core-sends.js). Never the legacy form.
+      // An amount in a token's units: asked only while that token is the
+      // wallet's (freedom-core #784), and minted only while it still is.
+      const assetChecked = ASSET_KINDS.has(kind);
+      if (assetChecked) assertAssetCurrent(kind, payload, options?.asset);
       if (kind === CONFIRM_KINDS.SAFE_SEND) {
-        return await confirmCoreSafeSend(event?.sender, accountIndex, payload);
+        return await confirmCoreSafeSend(event?.sender, accountIndex, payload, () =>
+          assertAssetCurrent(kind, payload, options?.asset)
+        );
       }
       // A Safe executor's token is the core's, minted at `safe.execute` and
       // `safe.deploy` (design 0016, C1: under the hello's `safe3` the core
@@ -841,7 +870,7 @@ function registerWalletIpc() {
         return { success: false, error: `Unknown confirmation kind: ${String(kind).slice(0, 40)}`, code: NOT_CONFIRMED };
       }
       if (kind === CONFIRM_KINDS.X402_PAYMENT) {
-        payload = require('../x402/ipc').paymentApprovalRequest(event?.sender, payload);
+        payload = require('../x402/ipc').paymentApprovalRequest(event?.sender, payload, { asset: options?.asset });
       }
       bindingFor(kind, index, payload);
       // Minted on the approval, before the panel's decision is answered. The
@@ -855,7 +884,10 @@ function registerWalletIpc() {
           payload,
           feeChecked: FEE_CHECKED_KINDS.has(kind) && !phoneSigns,
         },
-        ({ feeAcknowledged } = {}) => issueConfirmation(kind, index, payload, { feeAcknowledged, phone })
+        ({ feeAcknowledged } = {}) => {
+          if (assetChecked) assertAssetCurrent(kind, payload, options?.asset);
+          return issueConfirmation(kind, index, payload, { feeAcknowledged, phone });
+        }
       );
       if (!outcome.approved) return { success: false, error: outcome.error, code: outcome.code };
       // The account the user saw, kept with the token: the send, payment or
@@ -871,7 +903,12 @@ function registerWalletIpc() {
       // replaced it, its page was left): said with x402's code, so the card
       // hands over to the tab's own payment (x402/ipc.js, #1599).
       const x402Refusal = kind === CONFIRM_KINDS.X402_PAYMENT && X402_HANDOFF_CODES.has(err?.code);
-      return { success: false, error: err.message, ...(err?.code === NOT_CONFIRMED || x402Refusal ? { code: err.code } : {}) };
+      const assetRefusal = err?.code === require('../token-registry').ASSET_CHANGED;
+      return {
+        success: false,
+        error: err.message,
+        ...(err?.code === NOT_CONFIRMED || x402Refusal || assetRefusal ? { code: err.code } : {}),
+      };
     }
   });
 

@@ -326,7 +326,7 @@ function grantOf(grant) {
  * @param {object} sender the chrome webContents asking
  * @param {{ webContentsId: number, detectionId: string, acceptIndex?: number, grant?: object }} payload
  */
-function paymentApprovalRequest(sender, payload = {}) {
+function paymentApprovalRequest(sender, payload = {}, { asset } = {}) {
   const detectionId = payload?.detectionId;
   const { awaiting, record, stored } = approvalRecord(payload?.webContentsId, detectionId);
   // Refused as `x402:approve` refuses them, with its codes: the card hands
@@ -351,6 +351,16 @@ function paymentApprovalRequest(sender, payload = {}) {
   // (none is, on a V1 entry).
   const version = record.requirements?.x402Version;
   const tuple = assertPayableAccept(accept, version);
+  // The token the card computed its figures with, and the allowance's
+  // atomic cap (`asset`: chain, address, decimals), is the wallet's for
+  // this entry now, or nothing is asked (freedom-core #784). A V1 entry,
+  // which takes no allowance, has no token of the list to name.
+  if (tuple) {
+    const { assetCurrent, ASSET_CHANGED, ASSET_CHANGED_ERROR } = require('../token-registry');
+    if (!assetCurrent(asset, { chainId: tuple.chainId, contract: tuple.asset })) {
+      throw Object.assign(new Error(ASSET_CHANGED_ERROR), { code: ASSET_CHANGED });
+    }
+  }
   const grant = grantOf(payload.grant);
   if (grant) assertValidGrant(grant, tuple, version);
   return {

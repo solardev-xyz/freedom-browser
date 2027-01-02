@@ -229,3 +229,85 @@ describe("the builtin tokens are the core's (freedom-core #784)", () => {
     });
   });
 });
+
+// Codex on freedom-browser #1663: one versioned snapshot, the asset an
+// approval names checked against it, and stored keys their own identities.
+describe('the snapshot (freedom-core #784)', () => {
+  const GNO = { chain_id: 100, address: '0x9C58BAcC331c9aa871AFD802DB6379a98e80CEdb', symbol: 'GNO', name: 'Gnosis', decimals: 18 };
+
+  test("its version goes up with each change, told to main's readers and every window", () => {
+    reload({ core: null });
+    const electron = require('electron');
+    const sent = [];
+    const had = electron.webContents;
+    electron.webContents = { getAllWebContents: () => [{ send: (channel, detail) => sent.push([channel, detail]) }] };
+    const before = registry.tokensVersion();
+    sent.length = 0;
+    const heard = [];
+    registry.onTokensChanged((v) => heard.push(v));
+    coreBuiltins.adopt(CORE_LIST);
+    const listed = registry.tokensVersion();
+    expect(listed).toBe(before + 1);
+    registry.addCustomToken({ chainId: 8453, address: '0xabc', symbol: 'DEGEN', decimals: 18 });
+    registry.removeCustomToken('8453:0xabc');
+    expect(registry.tokensVersion()).toBe(listed + 2);
+    expect(heard).toEqual([listed, listed + 1, listed + 2]);
+    expect(sent.map(([channel, { version }]) => [channel, version])).toEqual(heard.map((v) => ['tokens:changed', v]));
+    // The same list again changes nothing.
+    coreBuiltins.adopt(CORE_LIST);
+    expect(registry.tokensVersion()).toBe(listed + 2);
+    electron.webContents = had;
+  });
+
+  test('assetCurrent: the token now, with its decimals, on the request’s chain and at its contract', () => {
+    reload({ core: { ...CORE_LIST, tokens: [...CORE_LIST.tokens, GNO] } });
+    const usdc = { chainId: 1, address: USDC, decimals: 6 };
+    expect(registry.assetCurrent(usdc)).toBe(true);
+    expect(registry.assetCurrent(usdc, { chainId: 1, contract: USDC.toLowerCase() })).toBe(true);
+    expect(registry.assetCurrent({ ...usdc, decimals: 18 })).toBe(false);
+    // Ethereum's USDC on a Gnosis send (A3): refused.
+    expect(registry.assetCurrent(usdc, { chainId: 100 })).toBe(false);
+    expect(registry.assetCurrent({ ...usdc, chainId: 100 })).toBe(false);
+    // Another contract than the asset's.
+    expect(registry.assetCurrent(usdc, { chainId: 1, contract: GNO.address })).toBe(false);
+    // A native currency: no contract, and none may be named.
+    expect(registry.assetCurrent({ chainId: 100, address: null, decimals: 18 }, { chainId: '0x64' })).toBe(true);
+    expect(registry.assetCurrent({ chainId: 100, address: null, decimals: 18 }, { contract: GNO.address })).toBe(false);
+    for (const bad of [undefined, null, {}, { chainId: '1', address: USDC, decimals: 6 }, { chainId: 1, address: 5, decimals: 6 }]) {
+      expect(registry.assetCurrent(bad)).toBe(false);
+    }
+  });
+
+  test("a stored custom key that isn't its own chain and address is left out, and kept in the file (A6)", () => {
+    const custom = {
+      // An alias of the built-in USDC with other decimals.
+      '1:usdc-alias': { chainId: 1, address: USDC, symbol: 'USDC', name: 'Alias', decimals: 18 },
+      // Another chain than its key says.
+      '8453:0xabc': { chainId: 100, address: '0xabc', symbol: 'X', decimals: 18 },
+      // No decimals an amount could be computed with.
+      '8453:0xdef': { chainId: 8453, address: '0xdef', symbol: 'Y' },
+      '8453:0x123': { chainId: 8453, address: '0x123', symbol: 'OK', decimals: 18 },
+    };
+    reload({ custom });
+    const keys = Object.keys(registry.getTokens());
+    expect(keys).toContain('8453:0x123');
+    expect(keys.filter((key) => key.startsWith('8453:') || key === '1:usdc-alias')).toEqual(['8453:0x123']);
+    expect(Object.values(registry.getTokens()).filter((t) => t.symbol === 'USDC')).toHaveLength(1);
+    expect(JSON.parse(mockFiles['custom-tokens.json'])).toEqual(custom);
+  });
+
+  test('a custom token is added only with decimals and a chain ID that is one', () => {
+    expect(registry.addCustomToken({ chainId: 8453, address: '0xabc', symbol: 'X' })).toEqual({
+      success: false,
+      error: 'Token decimals are required',
+    });
+    expect(registry.addCustomToken({ chainId: 'x', address: '0xabc', symbol: 'X', decimals: 18 })).toEqual({
+      success: false,
+      error: 'Chain ID is required',
+    });
+    expect(registry.addCustomToken({ chainId: '8453', address: '0xabc', symbol: 'X', decimals: 18 })).toMatchObject({
+      success: true,
+      token: { chainId: 8453 },
+    });
+  });
+});

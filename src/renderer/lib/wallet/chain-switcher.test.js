@@ -115,6 +115,20 @@ describe('chain switcher: the selection reaches main', () => {
     expect(log).toEqual([['main', null]]);
   });
 
+  // Codex on freedom-browser #1663 (A7): a registry main refused (no
+  // built-in list) removed no chain: the selection stays.
+  test('a refused registry keeps the selection', async () => {
+    walletState.selectedChainId = 10;
+    walletState.registeredChains = {};
+    const display = await import('./balance-display.js');
+    display.loadChainRegistry.mockResolvedValueOnce({ ok: false, error: 'too old' });
+    log.length = 0;
+    elements.get('chain-switcher-btn').listeners.get('click')();
+    await flush();
+    expect(walletState.selectedChainId).toBe(10);
+    expect(log).toEqual([]);
+  });
+
   // freedom-core design 0011, PRQ-4: main runs a page's switch, selects the
   // chain for the window and tells the page itself.
   test('a chain main selected for a page\'s switch shows in the switcher, and nothing goes back to main', async () => {
