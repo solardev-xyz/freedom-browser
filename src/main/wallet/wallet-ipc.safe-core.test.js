@@ -116,35 +116,52 @@ describe('on the core', () => {
       safeIndex: 7,
       request: PAYLOAD,
       approvals: mockWalletApprovals,
-      // The asset check on the user's approval, before the core mints
-      // (freedom-core #784).
-      beforeMint: expect.any(Function),
+      // The asset check of the SafeTx the core builds, before the prompt,
+      // while it is up and before the core mints (freedom-core #784).
+      assetCheck: expect.any(Function),
     });
     // Main minted nothing of its own: the legacy form never.
     expect(mockApprovals.calls.filter((call) => call.method === 'approval.issue')).toEqual([]);
   });
 
   // freedom-core #784: the Safe send's amount in a token's units is asked
-  // only while that token is the wallet's, and minted only while it still is.
-  test("a Safe send whose token changed: nothing asked, or nothing minted on the approval", async () => {
-    const asset = { chainId: 100, address: null, decimals: 18 };
-    mockAssets.current = () => false;
+  // only while that token is the wallet's, and minted only while it still
+  // is; judged against the SafeTx the core built (Codex on
+  // freedom-browser #1663, B1 and B4): an ERC-20 transfer there is that
+  // token, a call without one the native currency.
+  test("a Safe send whose token changed, or that moves another asset than named: refused with ASSET_CHANGED", async () => {
+    const xdai = { chainId: 100, address: null, decimals: 18, symbol: 'xDAI' };
+    const USDC = '0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83';
+    const usdc = { chainId: 100, address: USDC, decimals: 6, symbol: 'USDC' };
+    // The core's SafeTx, as safe/core-sends.js hands it to the check.
+    const built = (tx) => ({ chainId: 100, safeTx: { ...tx, operation: 0, safeTxGas: '0', baseGas: '0', gasPrice: '0', nonce: 3 }, safeTxHash: SHOWN });
+    const transfer = { to: USDC, value: '0', data: `0xa9059cbb${'0'.repeat(24)}${TO.slice(2)}${'0'.repeat(58)}0f4240` };
+    // The token registry's check, its contract part as token-registry.js has it.
+    let current = true;
+    mockAssets.current = jest.fn((asset, { contract }) =>
+      current && (contract === null ? asset?.address === null : asset?.address?.toLowerCase() === String(contract).toLowerCase())
+    );
     try {
-      const refused = await handlers['wallet:confirm-signing']({ sender: CHROME }, 'safe-send', 7, PAYLOAD, { asset });
-      expect(refused).toMatchObject({ success: false, code: 'ASSET_CHANGED' });
-      expect(transactions.confirmSafeSend).not.toHaveBeenCalled();
-      // Current when asked, changed by the approval: the hook refuses the mint.
-      let current = true;
-      mockAssets.current = () => current;
-      transactions.confirmSafeSend.mockImplementationOnce(async ({ beforeMint }) => {
-        current = false;
-        beforeMint();
+      const outcomes = [];
+      transactions.confirmSafeSend.mockImplementation(async ({ request, assetCheck }) => {
+        assetCheck(built(request.tx));
         return { approved: true, token: 'tok', expiresAt: 9 };
       });
-      const late = await handlers['wallet:confirm-signing']({ sender: CHROME }, 'safe-send', 7, PAYLOAD, { asset });
-      expect(late).toMatchObject({ success: false, code: 'ASSET_CHANGED' });
+      const ask = (tx, asset) => handlers['wallet:confirm-signing']({ sender: CHROME }, 'safe-send', 7, { tx, chainId: 100 }, { asset });
+      outcomes.push(await ask(SAFE_TX, xdai));
+      outcomes.push(await ask(transfer, usdc));
+      // ERC-20 transfer data named as the native currency, and the reverse.
+      outcomes.push(await ask(transfer, xdai));
+      outcomes.push(await ask(SAFE_TX, usdc));
+      // The token changed (its decimals, say) since the review.
+      current = false;
+      outcomes.push(await ask(transfer, usdc));
+      expect(outcomes.map((outcome) => outcome.success ? 'ok' : outcome.code)).toEqual(['ok', 'ok', 'ASSET_CHANGED', 'ASSET_CHANGED', 'ASSET_CHANGED']);
+      expect(mockAssets.current).toHaveBeenCalledWith(xdai, { chainId: 100, contract: USDC });
+      expect(mockApprovals.calls.filter((call) => call.method === 'approval.issue')).toEqual([]);
     } finally {
       mockAssets.current = () => true;
+      transactions.confirmSafeSend.mockReset();
     }
   });
 

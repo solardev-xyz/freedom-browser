@@ -318,16 +318,24 @@ class AgentWalletController {
     }
     await this.#assertTransferBalance(wallet.address, token, atomicAmount, maxFee);
     // And again right before signing: a change while the approval was up
-    // sends nothing, and the Agent asks afresh.
+    // sends nothing, and the Agent asks afresh. Then last at the signer's
+    // call itself (`beforeSign`, either one: a raw signature or a phone's
+    // send), after the address and nonce lookups, with no await between
+    // (Codex on freedom-browser #1663, B3).
     this.#assertAssetCurrent(token);
-    const result = await this.signAndRecord(tx, signer, {
-      kind: KINDS.WALLET_SEND,
-      origin: 'freedom-agent',
-      asset: token.address,
-      amount: atomicAmount.toString(),
-      toAddress: recipient.address,
-      metadata: { source: 'agent', assetSymbol: token.symbol },
-    });
+    const result = await this.signAndRecord(
+      tx,
+      signer,
+      {
+        kind: KINDS.WALLET_SEND,
+        origin: 'freedom-agent',
+        asset: token.address,
+        amount: atomicAmount.toString(),
+        toAddress: recipient.address,
+        metadata: { source: 'agent', assetSymbol: token.symbol },
+      },
+      { beforeSign: () => this.#assertAssetCurrent(token) }
+    );
     return {
       wallet: {
         action: 'broadcast',
@@ -342,11 +350,15 @@ class AgentWalletController {
   }
 
   // The token `token` an amount's units were computed from, as the wallet
-  // has it now (its chain, contract and decimals), or the Agent is told to
-  // ask again: nothing is approved or sent for a token whose details changed.
+  // has it now (its chain, contract, decimals and the symbol the approval
+  // shows), or the Agent is told to ask again: nothing is approved or sent
+  // for a token whose details changed.
   #assertAssetCurrent(token) {
     const now = this.getTokens()[tokenKey(token)];
-    if (now && now.chainId === token.chainId && now.decimals === token.decimals) return;
+    const sameAddress = String(now?.address ?? '').toLowerCase() === String(token.address ?? '').toLowerCase();
+    if (now && sameAddress && now.chainId === token.chainId && now.decimals === token.decimals && now.symbol === token.symbol) {
+      return;
+    }
     throw new AutomationError(
       ERROR_CODES.CAPABILITY_UNAVAILABLE,
       `${token.symbol}'s details changed in the wallet, so nothing was approved or sent. Ask again to review the transfer with its details now.`,

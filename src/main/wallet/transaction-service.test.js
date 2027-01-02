@@ -93,6 +93,85 @@ describe('signAndSendTransaction (signer-based)', () => {
     } finally { errorLog.mockRestore(); }
   });
 
+  // Codex on freedom-browser #1663, B3: the Agent's token changes while the
+  // signing path reads the account's address or its nonce. The caller's
+  // check (`beforeSign`) runs after those lookups, with no await before
+  // the signer's call: its refusal reaches the caller as it was thrown,
+  // nothing is signed, recorded or sent, and the nonce stays free.
+  it.each(['address', 'nonce'])("the caller's last check after the %s lookup: refused, the signer called for nothing", async (lookup) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const params = {
+      to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+      value: '1000',
+      gasLimit: '21000',
+      maxFeePerGas: '2000000000',
+      maxPriorityFeePerGas: '1000000000',
+      chainId: 100,
+    };
+    let current = true;
+    const changed = Object.assign(new Error("USDC's details changed in the wallet"), { code: 'ASSET_CHANGED' });
+    const beforeSign = jest.fn(() => {
+      if (!current) throw changed;
+    });
+    const watched = {
+      getAddress: async () => {
+        if (lookup === 'address') current = false;
+        return testWallet.address;
+      },
+      signTransaction: jest.fn((tx) => testWallet.signTransaction(tx)),
+    };
+    mockChainRequest.mockImplementation(async (_chainId, method) => {
+      if (lookup === 'nonce' && method === 'eth_getTransactionCount') current = false;
+      return { result: '0x5', source: 'direct' };
+    });
+    await expect(signAndSendTransaction(params, watched, { beforeSign })).rejects.toBe(changed);
+    expect(beforeSign).toHaveBeenCalledTimes(1);
+    expect(watched.signTransaction).not.toHaveBeenCalled();
+    expect(mockBroadcastRawTransaction).not.toHaveBeenCalled();
+    await mockIntentStore.ready;
+    expect(await mockIntentStore.held()).toEqual([]);
+    // Unchanged: signed at the same nonce, the check run right before.
+    current = true;
+    mockChainRequest.mockResolvedValue({ result: '0x5', source: 'direct' });
+    const order = [];
+    const signing = {
+      getAddress: async () => testWallet.address,
+      signTransaction: (tx) => {
+        order.push('sign');
+        return testWallet.signTransaction(tx);
+      },
+    };
+    const result = await signAndSendTransaction(params, signing, { beforeSign: () => order.push('check') });
+    expect(result).toMatchObject({ nonce: 5 });
+    expect(order).toEqual(['check', 'sign']);
+    console.error.mockRestore();
+  });
+
+  // The same for a phone, which signs and sends in one call: checked after
+  // its address lookup, nothing reaches it on a refusal.
+  it("a phone's send: the caller's last check after the address lookup, nothing sent on a refusal", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const changed = Object.assign(new Error('changed'), { code: 'ASSET_CHANGED' });
+    let current = true;
+    const phone = {
+      getAddress: async () => {
+        current = false;
+        return testWallet.address;
+      },
+      sendTransaction: jest.fn(async () => ({ hash: `0x${'ab'.repeat(32)}`, outcome: 'verified' })),
+    };
+    const params = { to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C', value: '1000', gasLimit: '21000', chainId: 100 };
+    await expect(
+      signAndSendTransaction(params, phone, {
+        beforeSign: () => {
+          if (!current) throw changed;
+        },
+      })
+    ).rejects.toBe(changed);
+    expect(phone.sendTransaction).not.toHaveBeenCalled();
+    console.error.mockRestore();
+  });
+
   // freedom-core design 0011, PRQ-5b: a page's send checks its name and its
   // document again after the signer's wait, before the signed bytes are
   // recorded or sent.

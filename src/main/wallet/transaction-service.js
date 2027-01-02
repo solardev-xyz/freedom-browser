@@ -345,11 +345,15 @@ function redactedSendError(broadcastAttempted) {
  */
 async function sendThroughDevice(
   { to, value, data, chainId, gasLimit, maxFeePerGas, maxPriorityFeePerGas, gasPrice, redactErrors = false },
-  signer
+  signer,
+  { beforeSign = null } = {}
 ) {
   let broadcastAttempted = false;
   try {
     const from = await signer.getAddress();
+    // The caller's last check, after the address lookup and with no await
+    // before the signer's call: its refusal sends nothing.
+    runBeforeSign(beforeSign);
     broadcastAttempted = true;
     let sent;
     try {
@@ -377,6 +381,9 @@ async function sendThroughDevice(
         : {}),
     };
   } catch (err) {
+    // Withdrawn by the caller's check: nothing sent, and the caller hears
+    // its own refusal.
+    if (guardRefusals.has(err)) throw err;
     logFailure('Transaction failed', err, redactErrors);
     if (redactErrors) throw redactedSendError(broadcastAttempted);
     throw toSendError(err);
@@ -558,6 +565,23 @@ function notSent(err, intentId) {
 const guardRefusals = new WeakSet();
 
 /**
+ * The caller's check right before a signer is called (`beforeSign`, the
+ * Agent's: the token its amount was computed from is still the wallet's,
+ * freedom-core #784), run with no await before the signer's call. What it
+ * throws withdraws the send, nothing signed, and reaches the caller as it
+ * is.
+ */
+function runBeforeSign(beforeSign) {
+  if (typeof beforeSign !== 'function') return;
+  try {
+    beforeSign();
+  } catch (err) {
+    if (err && typeof err === 'object') guardRefusals.add(err);
+    throw err;
+  }
+}
+
+/**
  * Run `effect` (a commit, a handoff) through the caller's guard, which runs
  * it itself in the same run as its last check, or throws to withdraw the
  * send. An error of the effect's own stays an effect's; anything else the
@@ -581,7 +605,7 @@ async function runGuarded(guard, effect) {
   }
 }
 
-async function commitNewIntent(params, signer, { context = {}, key = null, guardCommit = null } = {}) {
+async function commitNewIntent(params, signer, { context = {}, key = null, guardCommit = null, beforeSign = null } = {}) {
   const { to, value, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas, gasPrice, chainId } =
     params;
   if (!gasLimit) throw new Error('Missing gas limit: refusing to sign a transaction without one');
@@ -625,6 +649,9 @@ async function commitNewIntent(params, signer, { context = {}, key = null, guard
         nonceSource,
       });
 
+      // The caller's last check, after the address, fee and nonce lookups,
+      // with no await before the signer's call.
+      runBeforeSign(beforeSign);
       const raw = await signer.signTransaction(tx);
       // The store names the intent: its id comes back with the commit,
       // before anything is handed off.
@@ -1048,11 +1075,11 @@ async function heldIntentFor(intentKey) {
  * (INTENT_HELD, naming it), so its bytes go again only on their own resend
  * decision, never under another approval.
  */
-async function sendUnderKey(params, signer, intentKey, context, onCommitted = null, guardCommit = null, { freshOnly = false } = {}) {
+async function sendUnderKey(params, signer, intentKey, context, onCommitted = null, guardCommit = null, { freshOnly = false, beforeSign = null } = {}) {
   const next = await withIntentKeyLock({ intentKey }, async () => {
     const held = await heldIntentFor(intentKey);
     if (!held) {
-      return { committed: await commitNewIntent(params, signer, { context, key: intentKey, guardCommit }) };
+      return { committed: await commitNewIntent(params, signer, { context, key: intentKey, guardCommit, beforeSign }) };
     }
     if (freshOnly) {
       const error = new Error('Another send of this payment is waiting. Nothing was sent: send that one again instead.');
@@ -1136,6 +1163,12 @@ async function sendUnderKey(params, signer, intentKey, context, onCommitted = nu
  *   and a resend's handoff, the last point before held bytes go out again.
  *   A refusal reaches the caller as it was thrown. A phone signs and
  *   broadcasts in one step, so its send has no such point.
+ * @param {() => void} [options.beforeSign] - The caller's last check, run
+ *   right before the signer is called (a phone's send as a raw signature),
+ *   after the address, fee and nonce lookups, with no await between: it
+ *   throws to withdraw the send, nothing signed or recorded, and its
+ *   refusal reaches the caller as it was thrown (the Agent's transfer: its
+ *   token is still the wallet's, freedom-core #784).
  * @returns {Promise<Object>} Transaction result: `hash` (main's keccak of
  *   the bytes), `nonce`, `from`, `to`, `value`, `chainId`, `explorerUrl`,
  *   `broadcastSource`, `intentId` and `outcome` (`sent` or `uncertain`)
@@ -1143,14 +1176,14 @@ async function sendUnderKey(params, signer, intentKey, context, onCommitted = nu
 async function signAndSendTransaction(
   params,
   signer,
-  { intentKey = null, context = {}, onCommitted = null, guardCommit = null, freshOnly = false } = {}
+  { intentKey = null, context = {}, onCommitted = null, guardCommit = null, freshOnly = false, beforeSign = null } = {}
 ) {
   if (typeof signer.sendTransaction === 'function') {
     onCommitted?.();
-    return sendThroughDevice(params, signer);
+    return sendThroughDevice(params, signer, { beforeSign });
   }
-  if (intentKey) return sendUnderKey(params, signer, intentKey, context, onCommitted, guardCommit, { freshOnly });
-  const committed = await commitNewIntent(params, signer, { context, guardCommit });
+  if (intentKey) return sendUnderKey(params, signer, intentKey, context, onCommitted, guardCommit, { freshOnly, beforeSign });
+  const committed = await commitNewIntent(params, signer, { context, guardCommit, beforeSign });
   onCommitted?.();
   return handOff(committed, { redact: Boolean(params.redactErrors) });
 }

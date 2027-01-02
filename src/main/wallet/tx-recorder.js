@@ -185,12 +185,14 @@ function metadataFor(metadata, response) {
  * @param {() => void} [options.onCommitted] see signAndSendTransaction
  * @param {Function} [options.guardCommit] see signAndSendTransaction. Main's
  *                                      own callers only, like `intentKey`.
+ * @param {() => void} [options.beforeSign] see signAndSendTransaction. Main's
+ *                                      own callers only, like `intentKey`.
  */
 async function signAndRecord(
   params,
   signer,
   context,
-  { intentKey = null, walletIndex = null, onCommitted = null, guardCommit = null, freshOnly = false } = {}
+  { intentKey = null, walletIndex = null, onCommitted = null, guardCommit = null, freshOnly = false, beforeSign = null } = {}
 ) {
   const response = await signAndSendTransaction(params, signer, {
     intentKey,
@@ -198,6 +200,7 @@ async function signAndRecord(
     onCommitted,
     guardCommit,
     freshOnly,
+    beforeSign,
   });
   return recordSend(response, {
     kind: context.kind,

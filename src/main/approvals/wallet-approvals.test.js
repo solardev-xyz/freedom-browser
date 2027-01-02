@@ -97,6 +97,7 @@ function setup({
   keys = VAULT_KEYS,
   now = () => 0,
   heldIntent = echoEntry,
+  deps = {},
 } = {}) {
   const prompts = [];
   const decisions = [];
@@ -124,6 +125,7 @@ function setup({
     checkAtApproval,
     heldIntent,
     now: () => now(),
+    ...deps,
   });
   return { approvals, prompts, decisions, checkAtApproval };
 }
@@ -601,7 +603,7 @@ describe('main\'s views', () => {
     const data = `0xa9059cbb${'0'.repeat(24)}${TO.slice(2)}${(5n * 10n ** 18n).toString(16).padStart(64, '0')}`;
     const view = await env.approvals.viewOf('wallet-send', 0, { ...SEND, value: '0', data }, { verdict: BELOW, askAgain: false });
     expect(view.account).toEqual({ index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' });
-    expect(view.chain).toEqual({ id: 100, name: 'Gnosis Chain', symbol: 'xDAI' });
+    expect(view.chain).toEqual({ id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 });
     expect(view.transfer).toEqual({ token: TO, recipient: TO.toLowerCase(), amount: '5000000000000000000' });
     expect(view.fee).toEqual({ gasLimit: '21000', maxFeePerGas: '1000000000', maxPriorityFeePerGas: '1000000' });
     const intent = await env.approvals.viewOf('intent-close', null, PAYLOADS['intent-close'][1], { verdict: null, askAgain: false });
@@ -685,7 +687,7 @@ describe("the core's executor fee (SAFE-3)", () => {
     expect(prompt.kind).toBe('wallet.executor_send');
     expect(prompt.view).toEqual({
       account: { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
       tx: { to: SAFE_ADDRESS, value: '0', data: '0x' },
       fee: null,
       // The verdict's own fields: the core's at-approval flag isn't shown.
@@ -828,7 +830,7 @@ describe('x402\'s payment asks in the window\'s panel', () => {
       site: 'https://pay.example',
       url: PAYMENT.url,
       payment: { scheme: 'exact', network: 'eip155:8453', asset: USDC, amount: '2500000', payTo: TO },
-      chain: { id: 8453, name: 'Base', symbol: 'ETH' },
+      chain: { id: 8453, name: 'Base', symbol: 'ETH', decimals: 18 },
       token: { symbol: 'USDC', decimals: 6 },
       grant: null,
     });
@@ -919,7 +921,7 @@ describe('a Safe activation (SAFE-3)', () => {
     expect(prompt.kind).toBe('wallet.safe_activate');
     expect(prompt.view).toEqual({
       account: { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
       safe: SAFE_ADDRESS,
       fee: FEE,
       feeCheck: null,
@@ -1007,7 +1009,7 @@ describe("an account's removal", () => {
       recovery: 'safe',
       path: null,
       safe: {
-        chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+        chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
         owners: [
           { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
           { index: 1, name: 'Ledger', address: TO, type: 'ledger' },
@@ -1167,7 +1169,7 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     expect(prompt.view).toEqual({
       action: 'buy',
       wallet: NODE_WALLET,
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
       cost: '420000000000000000',
       reserve: '15000000000000000',
       fundsReceived: false,
@@ -1297,4 +1299,131 @@ describe('a credit permission\'s prompt (#1571)', () => {
     expect(await env.approvals.confirmCredit({ sender: chrome, action: 'refill-cap', capPlur: '10000000000000', windowSeconds: 604800 })).toEqual({ approved: true });
     expect(env.prompts[1]).not.toHaveProperty('signal');
   });
+});
+
+// Codex on freedom-browser #1663, B1 (freedom-core #784): an amount in a
+// token's units is checked against main's own record (`current`, the
+// caller's) right before the prompt is shown, on each change to the token
+// snapshot while it is up, and last right before the mint, after the fee
+// and the account were read again. A prompt whose token changed closes.
+describe("an amount's token, checked before the prompt, while it is up and right before the mint", () => {
+  const assetChanged = () => Object.assign(new Error("This token's details changed since it was reviewed, so nothing was approved. Review it again."), { code: 'ASSET_CHANGED' });
+  // A token snapshot whose changes main's readers hear (token-registry.js).
+  function snapshot() {
+    const listeners = new Set();
+    return {
+      onTokensChanged: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      change: () => [...listeners].forEach((listener) => listener()),
+      listening: () => listeners.size,
+    };
+  }
+
+  test('changed before the prompt: nothing is shown or minted', async () => {
+    const [, payload] = PAYLOADS['wallet-send'];
+    const tokens = snapshot();
+    const env = setup({ deps: { onTokensChanged: tokens.onTokensChanged } });
+    const onApproved = jest.fn(async () => ({ token: 't' }));
+    const current = jest.fn(() => {
+      throw assetChanged();
+    });
+    await expect(
+      env.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: false, current }, onApproved)
+    ).rejects.toMatchObject({ code: 'ASSET_CHANGED' });
+    expect(env.prompts).toHaveLength(0);
+    expect(onApproved).not.toHaveBeenCalled();
+  });
+
+  test('changed while the prompt is up (an x402 cap of 10 USDC read with 18 decimals, now 6): the prompt closes, nothing minted', async () => {
+    const tokens = snapshot();
+    const env = setup({ deps: { onTokensChanged: tokens.onTokensChanged } });
+    let decimals = 18;
+    const current = jest.fn(() => {
+      if (decimals !== 18) throw assetChanged();
+    });
+    // The prompt as page-requests.js runs it: open until decided, closed
+    // as cancelled when its signal aborts.
+    let aborted = false;
+    env.decisions.push(
+      (spec) =>
+        new Promise((resolve) => {
+          // A change `current` accepts leaves it up.
+          tokens.change();
+          expect(spec.signal.aborted).toBe(false);
+          spec.signal.addEventListener('abort', () => {
+            aborted = true;
+            resolve({ closed: 'cancelled' });
+          });
+          decimals = 6;
+          tokens.change();
+        })
+    );
+    const onApproved = jest.fn(async () => ({ token: 't' }));
+    const payload = {
+      webContentsId: 42,
+      detectionId: 'req-1',
+      url: 'https://seller.example/article',
+      acceptIndex: 0,
+      accept: { scheme: 'exact', network: 'eip155:8453', amount: '10000', asset: USDC, payTo: TO, maxTimeoutSeconds: 60 },
+      grant: { capAmount: '10000000000000000000', windowSeconds: 86400 },
+    };
+    await expect(
+      env.approvals.confirm({ sender: chrome, kind: 'x402-payment', index: 0, payload, feeChecked: false, current }, onApproved)
+    ).rejects.toMatchObject({ code: 'ASSET_CHANGED' });
+    expect(aborted).toBe(true);
+    expect(env.prompts).toHaveLength(1);
+    expect(onApproved).not.toHaveBeenCalled();
+    // The watch ends with the prompt.
+    expect(tokens.listening()).toBe(0);
+  });
+
+  test('changed while the fee is read again at the press: nothing minted; unchanged, the check runs last before the mint', async () => {
+    const [, payload] = PAYLOADS['wallet-send'];
+    const tokens = snapshot();
+    let changed = false;
+    const env = setup({ deps: { onTokensChanged: tokens.onTokensChanged } });
+    env.checkAtApproval.mockImplementationOnce(async () => {
+      changed = true;
+      return { ...BELOW, askAgain: false };
+    });
+    const current = jest.fn(() => {
+      if (changed) throw assetChanged();
+    });
+    const onApproved = jest.fn(async () => ({ token: 't' }));
+    await expect(
+      env.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: true, current }, onApproved)
+    ).rejects.toMatchObject({ code: 'ASSET_CHANGED' });
+    expect(env.prompts).toHaveLength(1);
+    expect(onApproved).not.toHaveBeenCalled();
+
+    const steady = setup({ deps: { onTokensChanged: tokens.onTokensChanged } });
+    const order = [];
+    const checked = jest.fn(() => order.push('current'));
+    const minting = jest.fn(async () => {
+      order.push('mint');
+      return { token: 't' };
+    });
+    await expect(
+      steady.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: true, current: checked }, minting)
+    ).resolves.toMatchObject({ approved: true, token: 't' });
+    // Before the prompt, and last before the mint.
+    expect(order).toEqual(['current', 'current', 'mint']);
+  });
+});
+
+// Codex on freedom-browser #1663, B8: a native amount is shown with the
+// chain's native decimals as main's token snapshot has them, never an
+// assumed 18: 1,000,000 base units on a chain whose native currency has 6
+// are 1 of it.
+test("a native value on a six-decimal chain reads in its own decimals", async () => {
+  const env = setup({ deps: { nativeDecimals: (chainId) => (chainId === 100 ? 6 : null) } });
+  const payload = { ...SEND, value: '1000000', data: '0x' };
+  await env.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: false });
+  const [prompt] = env.prompts;
+  expect(prompt.view.chain).toEqual({ id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 6 });
+  // It fits the template's schema; the template's formatting of it:
+  // approvals-kinds.test.js.
+  expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
 });

@@ -651,7 +651,7 @@ describe('activate, on the core', () => {
     expect(prompts[0]).toMatchObject({ windowId: 3, kind: 'wallet.safe_activate' });
     expect(prompts[0].view).toEqual({
       account: { index: 0, name: 'Main Wallet', address: EXECUTOR, type: 'mnemonic' },
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
       safe: SAFE_ADDRESS,
       fee: { gasLimit: '300000', maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000' },
       feeCheck: null,

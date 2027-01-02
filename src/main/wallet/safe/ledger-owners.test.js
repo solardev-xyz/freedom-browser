@@ -629,7 +629,7 @@ describe("confirm again with no record (the plan's point 6)", () => {
     expect(prompts[0]).toMatchObject({ windowId: 1, kind: 'wallet.safe_send' });
     expect(prompts[0].view).toEqual({
       account: { index: SAFE_INDEX, name: 'Joint', address: SAFE, type: 'safe' },
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
       tx: { to: SAFE_TX.to, value: SAFE_TX.value, data: '0x' },
       transfer: null,
       safeTx: { nonce: 3 },

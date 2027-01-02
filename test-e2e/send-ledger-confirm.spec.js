@@ -222,14 +222,21 @@ test.describe('a Ledger through the core (LDG-3)', () => {
     // execution's fee is asked, `guest: null`): it waits too.
     await window.evaluate(() => {
       window.wallet
-        .confirmSigning('wallet-send', null, {
-          chainId: 100,
-          to: '0x2222222222222222222222222222222222222222',
-          value: '1000000000000000',
-          data: '0x',
-          gasLimit: '21000',
-          gasPrice: '1000000000',
-        })
+        .confirmSigning(
+          'wallet-send',
+          null,
+          {
+            chainId: 100,
+            to: '0x2222222222222222222222222222222222222222',
+            value: '1000000000000000',
+            data: '0x',
+            gasLimit: '21000',
+            gasPrice: '1000000000',
+          },
+          // The token its amount is in, as the Send form names it
+          // (freedom-core #784): Gnosis Chain's native xDAI.
+          { asset: { chainId: 100, address: null, decimals: 18, symbol: 'xDAI' } }
+        )
         .catch(() => {});
     });
     await expect(count).toHaveText('2');

@@ -402,7 +402,7 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
     expect(prompt.kind).toBe('wallet.safe_send');
     expect(prompt.view).toEqual({
       account: { index: 5, name: 'Joint', address: SAFE, type: 'safe' },
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
       tx: { to: TO, value: '1000', data: '0x' },
       transfer: null,
       safeTx: { nonce: 7 },
@@ -444,6 +444,48 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
     await setup();
     const { approvals } = panel([{ approve: false, choices: {} }]);
     expect(await confirm(approvals)).toEqual({ approved: false, error: 'User rejected the request', code: 'USER_REJECTED' });
+    expect(methods()).toEqual(['safe.prepare']);
+  });
+
+  // freedom-core #784 (Codex on freedom-browser #1663, B1): the caller's
+  // check of the amount's token runs against the SafeTx the core built:
+  // once it is built, right before the prompt (and on each token change
+  // while it is up: wallet-approvals.test.js), and last in the mint, after
+  // the approval is recorded, with no await before `approval.issue`. A
+  // change at any of them mints nothing, and the record goes.
+  test("the amount's token, checked against the core's SafeTx up to the mint: a change at any step mints nothing", async () => {
+    const changed = () => Object.assign(new Error("This token's details changed since it was reviewed, so nothing was approved. Review it again."), { code: 'ASSET_CHANGED' });
+    // Changed while the approval is recorded: the mint's own check (the fourth).
+    await setup();
+    const seen = [];
+    const lastStep = jest.fn((payload) => {
+      seen.push(payload);
+      if (seen.length === 4) throw changed();
+    });
+    const { approvals, prompts } = panel();
+    await expect(transactions.confirmSafeSend({ sender: CHROME, safeIndex: 5, request: REQUEST, approvals, assetCheck: lastStep })).rejects.toMatchObject({
+      code: 'ASSET_CHANGED',
+    });
+    // Each time the core's own SafeTx, the one the token would bind.
+    expect(seen).toHaveLength(4);
+    for (const payload of seen) {
+      expect(payload).toMatchObject({ chainId: 100, safeTx: { to: TO, value: '1000', data: '0x', operation: 0 }, safeTxHash: SAFE_TX_HASH });
+    }
+    expect(prompts).toHaveLength(1);
+    expect(methods()).toEqual(['safe.prepare']);
+    expect(records.recordFor(5)).toBeNull();
+    await made.client.stop();
+
+    // Changed before the prompt: nothing is shown.
+    await setup();
+    const early = panel();
+    const first = jest.fn(() => {
+      throw changed();
+    });
+    await expect(transactions.confirmSafeSend({ sender: CHROME, safeIndex: 5, request: REQUEST, approvals: early.approvals, assetCheck: first })).rejects.toMatchObject({
+      code: 'ASSET_CHANGED',
+    });
+    expect(early.prompts).toHaveLength(0);
     expect(methods()).toEqual(['safe.prepare']);
   });
 
@@ -992,7 +1034,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
     expect(prompts[0].view).toEqual({
       // The executor as the identity core names it: the vault key's address, which pays.
       account: { index: 0, name: 'Main Wallet', address: EXECUTOR.address, type: 'mnemonic' },
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI', decimals: 18 },
       tx: { to: SAFE, value: '0', data: '0x' },
       fee: null,
       feeCheck: shownVerdict,

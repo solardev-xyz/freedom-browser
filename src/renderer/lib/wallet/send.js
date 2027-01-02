@@ -370,13 +370,14 @@ export function initSend() {
   onRegistryLoaded?.(assetsReread);
 }
 
-/** Whether `entry`, the registry's entry for a selected asset, is still that asset. */
+/** Whether `entry`, the registry's entry for a selected asset, is still that asset, as reviewed (its symbol too). */
 function sameAsset(token, entry) {
   return (
     Boolean(entry) &&
     entry.address === token.address &&
     entry.chainId === token.chainId &&
-    entry.decimals === token.decimals
+    entry.decimals === token.decimals &&
+    entry.symbol === token.symbol
   );
 }
 
@@ -407,10 +408,10 @@ function onFormChain(token) {
 /**
  * The token an amount's atomic units were computed from, as main checks it
  * before it asks for or mints an approval (wallet-ipc.js; freedom-core
- * #784): its chain, contract and decimals.
+ * #784): its chain, contract and decimals, and the symbol the review showed.
  */
 function assetOf(token) {
-  return { chainId: token.chainId, address: token.address ?? null, decimals: token.decimals };
+  return { chainId: token.chainId, address: token.address ?? null, decimals: token.decimals, symbol: token.symbol };
 }
 
 /**

@@ -136,7 +136,9 @@ describe('AgentWalletController', () => {
           asset: '0x9C58BAcC331c9aa871AFD802DB6379a98e80CEdb',
           amount: '10000000000000000',
           toAddress: '0x3333333333333333333333333333333333333333',
-        })
+        }),
+        // The token's last check, at the signer's call (freedom-core #784).
+        { beforeSign: expect.any(Function) }
       );
       expect(result).toEqual({
         wallet: {
@@ -187,6 +189,44 @@ describe('AgentWalletController', () => {
           harness.controller.transfer({ recipient: ADDRESS, amount: '1', asset: 'USDC', chainId: 100 }, { requestApproval: approval })
         ).rejects.toMatchObject({ code: ERROR_CODES.CAPABILITY_UNAVAILABLE, message: expect.stringContaining('details changed') });
         expect(approval).not.toHaveBeenCalled();
+        expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
+      });
+
+      // Codex on freedom-browser #1663, B3: the change after the approval,
+      // while the signing path reads the account's address or its nonce.
+      // The check at the signer's call itself (`beforeSign`, which
+      // transaction-service.js runs right before `signTransaction` or a
+      // phone's `sendTransaction`, after those lookups: its own tests)
+      // refuses: the signer gets nothing.
+      test('during the signing path\'s lookups: nothing reaches the signer', async () => {
+        const { harness, becomeSix } = withUsdc();
+        const device = { signTransaction: jest.fn(async () => '0xsigned') };
+        harness.dependencies.signAndRecord.mockImplementationOnce(async (_tx, _signer, _context, { beforeSign }) => {
+          // The lookup, during which the core's list takes the token's place.
+          await Promise.resolve();
+          becomeSix();
+          beforeSign();
+          return { hash: await device.signTransaction() };
+        });
+        const approval = jest.fn(async () => 'approved');
+        await expect(
+          harness.controller.transfer({ recipient: ADDRESS, amount: '1', asset: 'USDC', chainId: 100 }, { requestApproval: approval })
+        ).rejects.toMatchObject({ code: ERROR_CODES.CAPABILITY_UNAVAILABLE, message: expect.stringContaining('details changed') });
+        expect(approval).toHaveBeenCalledTimes(1);
+        expect(device.signTransaction).not.toHaveBeenCalled();
+      });
+
+      // The symbol the approval showed is part of the token too.
+      test('a symbol changed while the approval is up: nothing is signed', async () => {
+        const { harness } = withUsdc();
+        const tokens = harness.dependencies.getTokens();
+        const approval = jest.fn(async () => {
+          tokens[key] = { ...tokens[key], symbol: 'USDC.x' };
+          return 'approved';
+        });
+        await expect(
+          harness.controller.transfer({ recipient: ADDRESS, amount: '1', asset: 'USDC', chainId: 100 }, { requestApproval: approval })
+        ).rejects.toMatchObject({ code: ERROR_CODES.CAPABILITY_UNAVAILABLE });
         expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
       });
 
@@ -422,7 +462,8 @@ describe('AgentWalletController', () => {
           asset: null,
           amount: '250000000000000000',
           toAddress: '0x3333333333333333333333333333333333333333',
-        })
+        }),
+        { beforeSign: expect.any(Function) }
       );
       expect(harness.dependencies.getAllBalances).toHaveBeenCalledTimes(2);
       expect(result.wallet).toMatchObject({ amount: '0.25', asset: 'xDAI' });

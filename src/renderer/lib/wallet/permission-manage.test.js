@@ -261,7 +261,12 @@ async function loadPermissionManage(options = {}) {
   document.elements['swarm-perms-error'].classList.add('hidden');
 
   global.document = document;
+  // The window's events (`tokens:changed`), for a test to fire.
+  const windowListeners = {};
   global.window = {
+    addEventListener: (type, fn) => {
+      (windowListeners[type] ||= []).push(fn);
+    },
     wallet: {
       confirmSigning: jest.fn().mockResolvedValue(
         options.mintResult || { success: true, token: 'cap-edit-token', expiresAt: 0 }
@@ -361,6 +366,7 @@ async function loadPermissionManage(options = {}) {
     mod,
     sidebar,
     document,
+    fireWindow: (type) => (windowListeners[type] || []).forEach((fn) => fn()),
     elements: document.elements,
     identityView,
     hideAllSubscreens,
@@ -374,6 +380,7 @@ async function loadPermissionManage(options = {}) {
     swarmDisconnectNote,
     electronAPI: global.window.electronAPI,
     wallet: global.window.wallet,
+    window: global.window,
   };
 }
 
@@ -419,6 +426,8 @@ describe('permission-manage x402 subscreen', () => {
       chainId: 8453,
       asset: '0xUSDC',
       capAmount: '5000000',
+      // The token the amount's units were computed with (freedom-core #784).
+      token: { chainId: 8453, address: '0xUSDC', decimals: 6, symbol: 'USDC' },
     });
     expect(ctx.updateX402ConnectionBanner).toHaveBeenCalledWith('https://pay.example');
     expect(ctx.elements['x402-perms-error'].classList.contains('hidden')).toBe(true);
@@ -444,7 +453,44 @@ describe('permission-manage x402 subscreen', () => {
       chainId: 8453,
       asset: '0xUSDC',
       capAmount: '10000',
+      token: { chainId: 8453, address: '0xUSDC', decimals: 6, symbol: 'USDC' },
     });
+  });
+
+  // Codex on freedom-browser #1663, B5: a cap of 20 drawn while the token
+  // had 18 decimals, lowered to "10" after it became 6. The edit names the
+  // token it computed with; main refuses it (ASSET_CHANGED), and the pane
+  // reads the caps again with the token as it is now. A new token snapshot
+  // while the screen is up reads them again too.
+  test('a lower cap computed with decimals that changed since: refused by main, and the caps read again', async () => {
+    const changed = "This token's details changed since the cap was shown, so the cap was not changed. Check it again.";
+    const ctx = await loadPermissionManage({
+      permission: createPermission({ capAmount: '20000000000000000000', spentAmount: '0' }),
+      token: { chainId: 8453, address: '0xUSDC', symbol: 'USDC', decimals: 18 },
+      updateResult: { success: false, error: changed, code: 'ASSET_CHANGED' },
+    });
+    await ctx.mod.showX402Permissions('https://pay.example');
+    const capInput = ctx.elements['x402-perms-list'].children[0].querySelector('input');
+    expect(capInput.value).toBe('20');
+    const reads = ctx.electronAPI.x402ReadPermissions.mock.calls.length;
+    // The wallet now has the token at 6 decimals.
+    ctx.window.tokens.getToken.mockResolvedValue({ success: true, token: { chainId: 8453, address: '0xUSDC', symbol: 'USDC', decimals: 6 } });
+    capInput.value = '10';
+    await capInput.fire('change');
+    expect(ctx.electronAPI.x402UpdatePermission).toHaveBeenCalledWith(
+      expect.objectContaining({ capAmount: '10000000000000000000', token: { chainId: 8453, address: '0xUSDC', decimals: 18, symbol: 'USDC' } })
+    );
+    expect(ctx.elements['x402-perms-error'].textContent).toBe(changed);
+    expect(ctx.electronAPI.x402ReadPermissions.mock.calls.length).toBeGreaterThan(reads);
+    // Read again with 6 decimals: the stored cap shows as it is now.
+    const redrawn = ctx.elements['x402-perms-list'].children[0].querySelector('input');
+    expect(redrawn.value).toBe('20000000000000');
+
+    // A new snapshot while the screen is up: read again.
+    const before = ctx.electronAPI.x402ReadPermissions.mock.calls.length;
+    ctx.fireWindow('tokens:changed');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ctx.electronAPI.x402ReadPermissions.mock.calls.length).toBe(before + 1);
   });
 
   test('an invalid cap edit is not saved, not replaced, and says why', async () => {

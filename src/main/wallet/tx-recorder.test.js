@@ -95,7 +95,16 @@ describe('tx-recorder', () => {
       onCommitted,
       guardCommit,
       freshOnly: false,
+      beforeSign: null,
     });
+  });
+
+  // The Agent's last check of its token, right before the signer's call
+  // (freedom-core #784; transaction-service.js runs it).
+  test('passes beforeSign through', async () => {
+    const beforeSign = jest.fn();
+    await signAndRecord({ to: '0xto', value: '0', chainId: 100 }, fakeSigner, { kind: 'wallet-send' }, { beforeSign });
+    expect(mockSignAndSendTransaction).toHaveBeenLastCalledWith(expect.anything(), fakeSigner, expect.objectContaining({ beforeSign }));
   });
 
   // A Safe's activation is a new send at the fee its user approved: a held

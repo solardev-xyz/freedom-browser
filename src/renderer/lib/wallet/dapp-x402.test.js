@@ -1741,6 +1741,68 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.elements['x402-approval-error'].textContent).toContain("token details changed");
   });
 
+  // Codex on freedom-browser #1663, B6: while the card is read again after
+  // a token change, Pay is off and a click asks nothing; of two reads, the
+  // older one's answer changes nothing; and an older read's delayed failure
+  // never releases a signature begun since, nor gives Pay back under it.
+  test('a reread after a token change: Pay off until it answers, older answers and failures change nothing', async () => {
+    const ctx = await loadDappX402();
+    const listeners = {};
+    for (const [event, handler] of window.addEventListener.mock.calls) listeners[event] = handler;
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    const pay = ctx.elements['x402-approval-approve'];
+    expect(pay.disabled).toBe(false);
+    // Two reads out at once, answered in reverse: each held until released.
+    const replies = [];
+    ctx.electronAPI.x402GetDetails.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          replies.push({ resolve, reject });
+        })
+    );
+    listeners['tokens:changed']({ detail: { version: 9 } });
+    await flushMicrotasks();
+    expect(pay.disabled).toBe(true);
+    // A click while it reads asks nothing.
+    await pay.fire('click');
+    await flushMicrotasks();
+    expect(ctx.wallet.confirmSigning).not.toHaveBeenCalled();
+    listeners['tokens:changed']({ detail: { version: 10 } });
+    await flushMicrotasks();
+    expect(replies).toHaveLength(2);
+    // The newer read answers first: drawn, Pay back.
+    const six = createAccept();
+    replies[1].resolve({ success: true, detectionId: 'event-det', url: 'https://pay.example/article', accepts: [six], initialSelectionIndex: 0 });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(pay.disabled).toBe(false);
+    // Pay: a signature under way, its lock held.
+    let answerSigning;
+    ctx.wallet.confirmSigning.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerSigning = resolve;
+        })
+    );
+    const paying = pay.fire('click');
+    await flushMicrotasks();
+    const flight = await import('./signature-flight.js');
+    expect(flight.isSignatureInFlight()).toBe(true);
+    expect(pay.disabled).toBe(true);
+    // The older read fails late: nothing of it shows, the lock holds, and
+    // Pay stays off under the signature.
+    replies[0].resolve({ success: false, error: 'gone' });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(flight.isSignatureInFlight()).toBe(true);
+    expect(pay.disabled).toBe(true);
+    expect(ctx.elements['x402-approval-error'].textContent).not.toContain("couldn't be read again");
+    answerSigning({ success: true, token: 'x402-token-1', expiresAt: 1 });
+    await paying;
+    expect(ctx.electronAPI.x402Approve).toHaveBeenCalledTimes(1);
+  });
+
   test("main's refusal of a changed token reads the card again, with nothing asked", async () => {
     const ctx = await loadDappX402();
     await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });

@@ -42,7 +42,9 @@ const USDC_ACCEPT = {
   },
   tuple: { amount: '2500000', chainId: 8453 },
   balanceKey: '8453:0xUSDC',
-  asset: { symbol: 'USDC', decimals: 6 },
+  // The token main's handler names, in full: main checks the card's token
+  // against its own entry (USDC_ENTRY) before it asks (freedom-core #784).
+  asset: { chainId: 8453, address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', symbol: 'USDC', name: 'USD Coin', decimals: 6 },
   balance: '5000000',
   fundable: true,
 };
@@ -59,7 +61,7 @@ const DAI_ACCEPT = {
   },
   tuple: { amount: '3000000000000000000', chainId: 8453 },
   balanceKey: '8453:0xDAI',
-  asset: { symbol: 'DAI', decimals: 18 },
+  asset: { chainId: 8453, address: '0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb', symbol: 'DAI', name: 'Dai Stablecoin', decimals: 18 },
   balance: '9000000000000000000',
   fundable: true,
 };
@@ -499,7 +501,7 @@ test('closing the paying tab mid-payment releases the sidebar instead of brickin
         },
         tuple: { amount: '2500000', chainId: 8453 },
         balanceKey: '8453:0xUSDC',
-        asset: { symbol: 'USDC', decimals: 6 },
+        asset: { chainId: 8453, address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', symbol: 'USDC', name: 'USD Coin', decimals: 6 },
         balance: '5000000',
         fundable: true,
       }],

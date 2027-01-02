@@ -649,6 +649,18 @@ describe('send screen sidebar ownership', () => {
       expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
     });
 
+    // The symbol the review showed is part of the asset too (Codex on
+    // freedom-browser #1663): main checks it, so the form does.
+    test('the same decimals under another symbol closes the review too', async () => {
+      const { state, elements, registryListeners, entry } = await reviewing();
+      state.walletState.registeredTokens = { [key]: { ...entry, symbol: 'USDC.x' } };
+      registryListeners.forEach((fn) => fn());
+      expect(elements['sidebar-send'].classList.contains('hidden')).toBe(true);
+      elements['send-confirm-btn'].dispatch('click');
+      await flush();
+      expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
+    });
+
     test('a reload during Confirm is remembered: the fee re-prompt goes to no review, and nothing parses 18 again', async () => {
       const { state, elements, registryListeners, entry } = await reviewing();
       const answer = deferred();
@@ -774,7 +786,7 @@ describe('send screen sidebar ownership', () => {
       await flush();
       await flush();
       const [, , txParams, options] = window.wallet.confirmSigning.mock.calls[0];
-      expect(options.asset).toEqual({ chainId: 100, address: null, decimals: 18 });
+      expect(options.asset).toEqual({ chainId: 100, address: null, decimals: 18, symbol: 'xDAI' });
       expect(txParams.chainId).toBe(100);
       expect(txParams.to).not.toBe(USDC);
     });

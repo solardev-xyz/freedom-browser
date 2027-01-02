@@ -68,6 +68,7 @@ jest.mock('../token-registry', () => ({
   // check itself: token-registry.test.js, wallet-ipc.test.js).
   assetCurrent: () => true,
   ASSET_CHANGED: 'ASSET_CHANGED',
+  assetChangedError: (message = 'changed') => Object.assign(new Error(message), { code: 'ASSET_CHANGED' }),
   ASSET_CHANGED_ERROR: 'changed',
   getToken: () => ({ symbol: 'USDC', decimals: 6 }),
   getTokenKey: (c, a) => `${c}:${a}`,

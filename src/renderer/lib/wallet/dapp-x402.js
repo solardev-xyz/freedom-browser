@@ -310,11 +310,12 @@ function wireGrantEditor() {
 }
 
 /** The token a card's entry computed its figures with, as main checks it
- * (wallet-ipc.js): its chain, contract and decimals; undefined without one. */
+ * (wallet-ipc.js): its chain, contract, decimals and the symbol shown;
+ * undefined without one. */
 function cardAsset(entry) {
   const asset = entry?.asset;
   if (!asset || typeof asset.decimals !== 'number') return undefined;
-  return { chainId: asset.chainId, address: asset.address ?? null, decimals: asset.decimals };
+  return { chainId: asset.chainId, address: asset.address ?? null, decimals: asset.decimals, symbol: asset.symbol };
 }
 
 function resetGrantEditor() {
@@ -373,8 +374,10 @@ function updatePayButton() {
   reserveGrantCapError();
   if (!pending || pending.signing) return;
   // A request main has ended stays unpayable whatever the editor says
-  // (#1599; Codex on #1648): `approve` refuses it too.
-  if (pending.ended || screen?.classList.contains('is-locked')) {
+  // (#1599; Codex on #1648): `approve` refuses it too. So does a card
+  // being read again (`rereadCard`): its figures are about to change
+  // (Codex on freedom-browser #1663, B6).
+  if (pending.ended || pending.rereading || screen?.classList.contains('is-locked')) {
     approveBtn.disabled = true;
     return;
   }
@@ -1316,8 +1319,9 @@ async function approve() {
   // Re-entrance guard, same shape as dapp-tx/dapp-sign: a second click
   // (the chooser's `change` handler re-renders the card, which re-enables
   // Pay) would start a second, concurrent device signature and let
-  // whichever finishes first settle the other one's flight.
-  if (!pending || pending.signing || pending.ended) return;
+  // whichever finishes first settle the other one's flight. Nor while the
+  // card is read again: Pay is off until its answer is drawn (B6).
+  if (!pending || pending.signing || pending.ended || pending.rereading) return;
 
   // Read the grant before anything else, from the same inputs the user
   // is looking at. An invalid cap refuses the click (Pay should already
@@ -1533,6 +1537,15 @@ const REREAD_FAILED_TEXT = "The payment couldn't be read again. Try again in a m
  * paid; a second Pay is needed.
  */
 async function rereadCard(request, { reason = 'account' } = {}) {
+  // Each read numbered: Pay stays off until the latest one's answer is
+  // drawn, and an older one's answer (or failure) changes nothing, nor
+  // touches a signature begun since (Codex on freedom-browser #1663, B6).
+  const read = (request.rereads ?? 0) + 1;
+  request.rereads = read;
+  request.rereading = read;
+  if (pending === request && !request.signing) approveBtn.disabled = true;
+  // Another card now, or a newer read of this one: that one decides.
+  const superseded = () => pending !== request || request.rereads !== read;
   let details = null;
   try {
     details = await window.electronAPI.x402GetDetails({
@@ -1542,7 +1555,10 @@ async function rereadCard(request, { reason = 'account' } = {}) {
   } catch (err) {
     console.error('[x402] reading the card again failed:', err);
   }
-  if (pending !== request) return;
+  if (superseded()) return;
+  request.rereading = null;
+  // A signature under way owns the card: this read changes nothing of it.
+  if (request.signing) return;
   if (!details?.success) {
     restoreCardWithError(request, REREAD_FAILED_TEXT);
     return;
@@ -1560,7 +1576,7 @@ async function rereadCard(request, { reason = 'account' } = {}) {
   rejectBtn.disabled = false;
   if (backBtn) backBtn.disabled = false;
   await checkUnlockState(() => pending === request);
-  if (pending !== request) return;
+  if (superseded() || request.signing) return;
   // Ended while its unlock state was read (its wait expired): the reason
   // stays, never "Press Pay again" over it (#1599).
   if (request.ended) {

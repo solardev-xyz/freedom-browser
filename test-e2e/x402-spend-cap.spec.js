@@ -25,7 +25,9 @@ const CHEAP_USDC_ACCEPT = {
     asset: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
   },
   balanceKey: '8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
-  asset: { symbol: 'USDC', decimals: 6 },
+  // The token main's handler names, in full: main checks the card's token
+  // against its own entry before it asks (freedom-core #784).
+  asset: { chainId: 8453, address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', symbol: 'USDC', name: 'USD Coin', decimals: 6 },
   balance: '5000000',
   fundable: true,
   autoPay: { kind: 'none' },
@@ -300,6 +302,10 @@ for (const theme of ['dark', 'light']) {
             chainId: 8453,
             asset: CHEAP_USDC_ACCEPT.tuple.asset,
             capAmount: '15000',
+            // The token the amount's units were computed with, as the
+            // wallet has it (the core's Base USDC): main checks it before it
+            // narrows (freedom-core #784).
+            token: { chainId: 8453, address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', decimals: 6, symbol: 'USDC' },
           },
         ]);
     });

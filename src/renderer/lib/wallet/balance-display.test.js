@@ -291,6 +291,66 @@ describe('reads that fail, and the registry arriving last', () => {
     expect(box.classList.contains('hidden')).toBe(true);
     initBalanceDisplay();
   });
+
+  // Codex on freedom-browser #1663, B7: two registry reads answering in
+  // reverse. The older answer is dropped whole: the newer read's chains
+  // stay with its tokens, never the old chains beside the new tokens.
+  test('two registry reads answered in reverse: the older answer changes nothing, its chains included', async () => {
+    const pending = [];
+    const held = () => new Promise((resolve) => pending.push(resolve));
+    global.window = {
+      networks: { getChains: jest.fn(held) },
+      tokens: { getTokens: jest.fn(held) },
+    };
+    const oldChains = { 1: { name: 'Ethereum' }, 77: { name: 'Old custom' } };
+    const newChains = { 1: { name: 'Ethereum' } };
+    const oldTokens = { '1:0xusdc': { chainId: 1, address: '0xusdc', symbol: 'USDC', decimals: 18 } };
+    const newTokens = { '1:0xusdc': { chainId: 1, address: '0xusdc', symbol: 'USDC', decimals: 6 } };
+    const older = loadChainRegistry();
+    const newer = loadChainRegistry();
+    // [older chains, older tokens, newer chains, newer tokens]
+    expect(pending).toHaveLength(4);
+    pending[2]({ success: true, chains: newChains });
+    pending[3]({ success: true, tokens: newTokens, version: 3001 });
+    await expect(newer).resolves.toEqual({ ok: true, error: null });
+    pending[0]({ success: true, chains: oldChains });
+    pending[1]({ success: true, tokens: oldTokens, version: 3000 });
+    await expect(older).resolves.toMatchObject({ ok: false, stale: true });
+    expect(walletState.registeredChains).toBe(newChains);
+    expect(walletState.registeredTokens).toBe(newTokens);
+  });
+
+  // Codex on freedom-browser #1663, B7: a balance refresh says nothing of
+  // the registry: the registry's error stays until a registry read succeeds.
+  test('a balance refresh leaves the registry error up; only the registry read again clears it', async () => {
+    const text = { textContent: '' };
+    const box = { classList: { hidden: true, add() { this.hidden = true; }, remove() { this.hidden = false; }, contains(c) { return c === 'hidden' && this.hidden; } } };
+    global.document = { getElementById: (id) => (id === 'balance-error' ? box : id === 'balance-error-text' ? text : null), hidden: false };
+    const { initBalanceDisplay } = await import('./balance-display.js');
+    initBalanceDisplay();
+    global.window = {
+      networks: { getChains: jest.fn(async () => ({ success: false, error: 'The identity core is too old' })) },
+      tokens: { getTokens: jest.fn(async () => ({ success: false, error: 'The identity core is too old' })) },
+      wallet: { getBalances: jest.fn(async () => ({ success: false, error: 'offline' })), clearBalanceCache: jest.fn(async () => {}) },
+    };
+    walletState.fullAddresses = { wallet: '0xabc', swarm: null };
+    walletState.accountPending = false;
+    await loadChainRegistry();
+    expect(box.classList.contains('hidden')).toBe(false);
+    // A balance refresh, failed or not, hides nothing of it.
+    await refreshBalances(true);
+    expect(box.classList.contains('hidden')).toBe(false);
+    window.wallet.getBalances = jest.fn(async () => ({ success: true, balances: {} }));
+    await refreshBalances();
+    expect(box.classList.contains('hidden')).toBe(false);
+    expect(text.textContent).toContain('unavailable: The identity core is too old');
+    // The registry read again, successfully: gone.
+    window.networks.getChains = jest.fn(async () => ({ success: true, chains: {} }));
+    window.tokens.getTokens = jest.fn(async () => ({ success: true, tokens: {}, version: 4000 }));
+    await loadChainRegistry();
+    expect(box.classList.contains('hidden')).toBe(true);
+    initBalanceDisplay();
+  });
 });
 
 // Codex's fourth review of #1599: two cached reads answering reversed, and a

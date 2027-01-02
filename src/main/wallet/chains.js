@@ -34,6 +34,15 @@ const CHAIN_METADATA = {
 // Default chain
 const DEFAULT_CHAIN_ID = 1;
 
+/** A custom chain's native decimals in the token snapshot, else 18. */
+function customNativeDecimals(chainId) {
+  try {
+    return require('../token-registry').nativeDecimals(chainId) ?? 18;
+  } catch {
+    return 18;
+  }
+}
+
 /**
  * Get chain configuration by ID (merges registry + metadata)
  */
@@ -44,11 +53,13 @@ function getChain(chainId) {
   const metadata = CHAIN_METADATA[chainId] || {};
 
   // A builtin chain's from the core's list; a custom chain's from its
-  // symbol, as before.
+  // symbol, with the decimals of its native token as the wallet has it now
+  // (the user's, which may be 6), 18 only when it has none (Codex on
+  // freedom-browser #1663, B8).
   const nativeCurrency = (registryChain.builtin && registryChain.nativeCurrency) || {
     name: registryChain.nativeSymbol,
     symbol: registryChain.nativeSymbol,
-    decimals: 18,
+    decimals: customNativeDecimals(chainId),
   };
 
   return {

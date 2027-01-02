@@ -23,9 +23,13 @@
  * removed. Each change is told to every window (`tokens:changed`) and to
  * main's own readers (`onTokensChanged`: the Agent, the balance cache).
  * Every approval of an amount names the token its atomic units were
- * computed from (chain, address, decimals), and main refuses it, before
- * anything is minted, unless that is the token in the snapshot now, on the
- * request's chain (`assetCurrent`, `ASSET_CHANGED`).
+ * computed from (chain, address, decimals, and the symbol shown), and main
+ * refuses it unless that is the token in the snapshot now, on the chain
+ * and at the contract of main's own record of the operation
+ * (`assetCurrent`, `ASSET_CHANGED`). Main checks it right before each
+ * prompt is shown, on each change while one is up (closing it), and last
+ * right before the approval is minted or the transaction signed, with no
+ * await between that check and the mint or the signature.
  */
 
 const { app, ipcMain } = require('electron');
@@ -58,6 +62,11 @@ coreBuiltins.onChange(() => {
 const ASSET_CHANGED = 'ASSET_CHANGED';
 const ASSET_CHANGED_ERROR =
   "This token's details changed since it was reviewed, so nothing was approved. Review it again.";
+
+/** The `ASSET_CHANGED` refusal, with its text or `message`. */
+function assetChangedError(message = ASSET_CHANGED_ERROR) {
+  return Object.assign(new Error(message), { code: ASSET_CHANGED });
+}
 
 // Desktop's own for the builtin tokens: logos and swap links.
 function getBuiltinTokensPath() {
@@ -183,18 +192,22 @@ function tokensVersion() {
   return version;
 }
 
-/** `listener(version)` after each change to the snapshot. */
+/** `listener(version)` after each change to the snapshot. Returns the
+ * function that stops it. */
 function onTokensChanged(listener) {
-  if (typeof listener === 'function') changeListeners.add(listener);
+  if (typeof listener !== 'function') return () => {};
+  changeListeners.add(listener);
+  return () => changeListeners.delete(listener);
 }
 
 /**
  * Whether `asset`, the token an amount's atomic units were computed from
- * (`{ chainId, address, decimals }`, address null for a chain's native
- * currency), is the snapshot's token now, with those decimals; on
- * `chainId`, the chain the request pays on, when given; and, when
- * `contract` is given, the token at that contract (a string: an ERC-20
- * transfer's target; null: the chain's native currency).
+ * (`{ chainId, address, decimals, symbol? }`, address null for a chain's
+ * native currency), is the snapshot's token now, with those decimals (and
+ * that symbol, when it names the one shown); on `chainId`, the chain the
+ * request pays on, when given; and, when `contract` is given, the token at
+ * that contract (a string: an ERC-20 transfer's target; null: the chain's
+ * native currency).
  */
 function assetCurrent(asset, { chainId, contract } = {}) {
   if (!asset || typeof asset !== 'object' || !Number.isSafeInteger(asset.chainId)) return false;
@@ -206,7 +219,19 @@ function assetCurrent(asset, { chainId, contract } = {}) {
     if (!same) return false;
   }
   const token = getToken(getTokenKey(asset.chainId, address));
-  return Boolean(token) && token.chainId === asset.chainId && token.decimals === asset.decimals;
+  if (!token || token.chainId !== asset.chainId || token.decimals !== asset.decimals) return false;
+  return asset.symbol === undefined || token.symbol === asset.symbol;
+}
+
+/**
+ * The decimals of chain `chainId`'s native currency in the snapshot now
+ * (the core's for a built-in chain, the user's for a custom one), or null
+ * when the wallet has none for it. Native amounts are formatted with
+ * these, never with an assumed 18.
+ */
+function nativeDecimals(chainId) {
+  const token = getToken(getTokenKey(Number(chainId), null));
+  return Number.isInteger(token?.decimals) && token.decimals >= 0 && token.decimals <= 36 ? token.decimals : null;
 }
 
 // custom-tokens.json replaced whole (lib/atomic-file.js, design 0013's set
@@ -328,7 +353,9 @@ function registerTokenRegistryIpc() {
 module.exports = {
   ASSET_CHANGED,
   ASSET_CHANGED_ERROR,
+  assetChangedError,
   assetCurrent,
+  nativeDecimals,
   onTokensChanged,
   tokensVersion,
   initRegistry,
