@@ -232,9 +232,12 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
   /**
    * Main's modules over `client`, fresh, with electron's userData at `root`
    * (the Freedom root): rpc-manager attached to the client as core-process
-   * attaches it, and network-ipc's channels registered.
+   * attaches it, and network-ipc's channels registered. `running`: the
+   * client has started already, so no start of it is left for the
+   * built-in list's read (core-builtins.js reads it at each start): the
+   * test reads this start's list itself (`readBuiltins`) before asking.
    */
-  function loadMain(client) {
+  function loadMain(client, { running = false } = {}) {
     jest.resetModules();
     const ipcMain = createIpcMainMock();
     const chain = { chainSettingsChanged: jest.fn(), checkEndpointChain: jest.fn(async (id) => id) };
@@ -265,9 +268,12 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
     require('../networks/network-ipc').registerNetworkConfigIpc();
     // The built-in chains, read at the core's start as core-process.js
     // attaches them (freedom-core #784), before the keys are.
-    require('../networks/core-builtins').attachCore(client);
+    const builtins = require('../networks/core-builtins');
+    if (!running) builtins.attachCore(client);
     rpc.attachCore(client);
     return {
+      // The running core's list, as its start's read would have taken it.
+      readBuiltins: async () => builtins.adopt(await client.request(builtins.METHOD, {}, { caller: 'shell' })),
       rpc,
       ipcMain,
       chain,
@@ -359,7 +365,8 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
       expect(reference.store.readRpcApiKeys()).toEqual(stored);
       expect(reference.manager.hasApiKey('alchemy')).toBe(true);
 
-      main = loadMain(core);
+      main = loadMain(core, { running: true });
+      await expect(main.readBuiltins()).resolves.toBe(true);
       await asMain(async () => {
         await main.rpc.refreshKeys();
         expect(main.rpc.hasApiKey('alchemy')).toBe(true);
