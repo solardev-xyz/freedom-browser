@@ -1,0 +1,2 @@
+- On Linux, the key store's connection to the Secret Service is updated for RUSTSEC-2026-0752 ([#1662](https://github.com/solardev-xyz/freedom-browser/pull/1662))
+  - The flaw is in the D-Bus service side, which Freedom's Linux builds leave out

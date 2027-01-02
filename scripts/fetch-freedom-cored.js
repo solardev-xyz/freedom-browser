@@ -9,22 +9,22 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_CORE_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'cored-v0.51.1';
+const PINNED_RELEASE_TAG = 'cored-v0.52.0';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// cored-v0.51.1: published as an immutable release (run 52942198379, its
-// first attempt, from freedom-core 5b2b9526, its tag's commit); this digest
+// cored-v0.52.0: published as an immutable release (run 53240232255, its
+// first attempt, from freedom-core d6911a2d, its tag's commit); this digest
 // matches the one its publish job printed, the release API's asset digest
 // and the hash of the published file, a subject of its provenance
-// attestation 89332162 (release.yml at refs/tags/cored-v0.51.1). It wasn't
+// attestation 89981199 (release.yml at refs/tags/cored-v0.52.0). It wasn't
 // re-checked here against downloaded assets: the fetch verifies every
-// archive against it, in CI and on every install. It carries an Ant log
-// scan's 4 MiB cap, whose crossing is the coded size refusal Ant narrows
-// on, as browser main's #1650 has it (#771), and zbus 6.11 in the Linux key
-// store (RUSTSEC-2026-0740, #772). Its archives also hold `LICENSE`
-// (MPL-2.0), which this fetcher doesn't extract.
-const PINNED_SHA256SUMS_DIGEST = 'dbf1ba6ea8aea0af978bb04d1b15e9f0862b26bec183d23b68efb90572c988b6';
+// archive against it, in CI and on every install. It carries
+// `builtins.list`, the chains and tokens every Freedom app has built in
+// (#788), `swarm.describe` of a feed write and a sign-in (#787), and zbus
+// 6.12 in the Linux key store (RUSTSEC-2026-0752, #780). Its archives also
+// hold `LICENSE` (MPL-2.0), which this fetcher doesn't extract.
+const PINNED_SHA256SUMS_DIGEST = 'dc2ce62cc835810ea5aa5b917ee7853345fbaa154bc8797230137a743e97b000';
 
 // freedom-core tags the core's releases `cored-vX.Y.Z` from 0.6.0 on (its
 // service binaries get tags of their own, `ipfsd-v*`, `radicled-v*` and
