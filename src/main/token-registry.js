@@ -123,10 +123,19 @@ function builtinTokens() {
   return out;
 }
 
+// The only decimals a chain's native currency may have (freedom-browser
+// #1665): the wallet reads every native amount with 18. network-ipc.js
+// adds no chain whose currency has others.
+const NATIVE_DECIMALS = 18;
+const NATIVE_DECIMALS_ERROR = 'Freedom supports only chains whose currency has 18 decimals.';
+
 /**
  * Whether a stored custom token may be merged: its key is its own chain
  * and address, as getTokenKey writes them (no alias of another token), on
- * a chain ID that is one, with decimals an amount can be computed with.
+ * a chain ID that is one, with decimals an amount can be computed with: a
+ * native currency's 18, and an ERC-20's 0 to 36. A native token saved
+ * before with other decimals is left out, so the wallet can't send that
+ * currency; its chain stays, with its payment history (#1665).
  */
 function validCustom(key, value) {
   if (!value || typeof value !== 'object') return false;
@@ -134,6 +143,8 @@ function validCustom(key, value) {
   if (!Number.isSafeInteger(chainId) || chainId <= 0) return false;
   if (address !== null && typeof address !== 'string') return false;
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) return false;
+  // Native when it names no address, as getTokenKey keys it.
+  if (!address && decimals !== NATIVE_DECIMALS) return false;
   if (typeof symbol !== 'string' || !symbol) return false;
   return key === getTokenKey(chainId, address);
 }
@@ -176,7 +187,7 @@ function initRegistry() {
     const key = normalizeTokenKey(rawKey);
     if (Object.hasOwn(builtin, key)) continue;
     if (!validCustom(key, value)) {
-      console.warn(`[TokenRegistry] A custom token under ${key.slice(0, 80)} isn't its own chain and address, or has no decimals: left out, kept in the file`);
+      console.warn(`[TokenRegistry] A custom token under ${key.slice(0, 80)} isn't its own chain and address, or has no decimals the wallet takes: left out, kept in the file`);
       continue;
     }
     tokens[key] = value;
@@ -273,6 +284,11 @@ function addCustomToken(token) {
   if (!Number.isSafeInteger(chainId) || chainId <= 0) return { success: false, error: 'Chain ID is required' };
   if (!Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > 36) {
     return { success: false, error: 'Token decimals are required' };
+  }
+  // A chain's native currency (no address, as getTokenKey keys it) has 18
+  // decimals or isn't added.
+  if (!token.address && token.decimals !== NATIVE_DECIMALS) {
+    return { success: false, error: NATIVE_DECIMALS_ERROR };
   }
 
   const key = getTokenKey(chainId, token.address);

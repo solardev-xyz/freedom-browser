@@ -33,8 +33,9 @@ const generationOf = (key) => `${allBalancesGeneration}:${balanceGenerations.get
 
 /**
  * Get native token balance for an address on a chain. Formatted with 18
- * decimals, as every native amount in the wallet is (a custom chain's other
- * decimals are freedom-browser #1665).
+ * decimals, as every native amount in the wallet is: Freedom adds no chain
+ * whose currency has others, and the wallet has no native token with
+ * others (freedom-browser #1665).
  */
 async function getNativeBalance(address, chainId, tokenInfo) {
   try {

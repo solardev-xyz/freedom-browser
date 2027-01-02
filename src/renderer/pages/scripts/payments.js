@@ -186,7 +186,9 @@ function siteCell(payment) {
 
 // A payment without an asset moved the chain's own coin: its symbol is the
 // network's (`nativeSymbol`, or a custom chain's `nativeCurrency`), its
-// decimals the chain's, 18 unless the chain says otherwise.
+// decimals the chain's, 18 unless the chain says otherwise. Only a custom
+// chain saved before Freedom took only currencies of 18 decimals says
+// otherwise (freedom-browser #1665): its history reads as it was sent.
 function nativeCoinOf(chain) {
   const symbol = chain?.nativeCurrency?.symbol || chain?.nativeSymbol;
   if (typeof symbol !== 'string' || !symbol) return null;

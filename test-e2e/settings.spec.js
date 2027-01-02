@@ -726,56 +726,191 @@ test('no rendered control bakes a glyph into its label, and removals follow the 
   await settingsEval(window, `window.freedomAPI.removeChain('424242')`);
 });
 
-// Codex on freedom-browser #1663, E3 and F2: a custom chain saved before the
-// wallet took only 0 to 36 currency decimals, with more, has no native token
-// in the wallet. Its page says so: remove and add it again if the count is
-// wrong, or keep it for its payment history.
-test('a custom chain saved with more than 36 currency decimals says why its currency cannot be sent', async ({
-  window,
-  electronApp,
+// freedom-browser #1665: Freedom supports only chains whose currency has 18
+// decimals. A custom chain saved before with others (Codex on #1663, E3 and
+// F2) has no native token in the wallet, and its page says so: remove and add
+// it again with 18 if the count is wrong, or keep it for its payment history.
+// None with others is added: main refuses it, whoever asks.
+test('a custom chain saved with other than 18 currency decimals says why its currency cannot be sent', async ({
+  relaunchApp,
+  userDataDir,
 }) => {
+  // As earlier versions saved them, each chain with its native token, in
+  // the profile before the app starts.
+  const fs = require('fs');
+  const { freedomPath } = require('../test/helpers/freedom-path');
+  const { chromeWindow, chromeStarted } = require('./chrome-window');
+  const legacy = [
+    [424243, 'WideNet', 'WIDE', 37],
+    [424245, 'SixNet', 'SIX', 6],
+  ];
+  fs.writeFileSync(
+    freedomPath(userDataDir, 'custom-chains.json'),
+    JSON.stringify(
+      Object.fromEntries(
+        legacy.map(([chainId, name, symbol, decimals]) => [
+          chainId,
+          { chainId, name, nativeSymbol: symbol, nativeCurrency: { name, symbol, decimals }, rpcUrls: [`https://rpc.${symbol.toLowerCase()}.example`] },
+        ])
+      )
+    )
+  );
+  fs.writeFileSync(
+    freedomPath(userDataDir, 'custom-tokens.json'),
+    JSON.stringify(
+      Object.fromEntries(
+        legacy.map(([chainId, name, symbol, decimals]) => [
+          `${chainId}:native`,
+          { chainId, address: null, symbol, name, decimals, builtin: false },
+        ])
+      )
+    )
+  );
+  const app = await relaunchApp();
+  const window = await chromeWindow(app);
+  await window.waitForSelector('[data-test="address-input"]', { state: 'visible' });
+  await chromeStarted(window);
   await openSettings(window, expect);
   await expect
     .poll(() => settingsEval(window, `typeof window.freedomAPI?.addChain`))
     .toBe('function');
-  // As an earlier version saved it: written to custom-chains.json as it is.
-  await electronApp.evaluate(({ app }) => {
-    const nodeRequire = process.mainModule.require.bind(process.mainModule);
-    const registry = nodeRequire(nodeRequire('path').join(app.getAppPath(), 'src/main/networks/network-registry.js'));
-    registry.restoreCustomChain(424243, {
-      chainId: 424243,
-      name: 'WideNet',
-      nativeSymbol: 'WIDE',
-      nativeCurrency: { name: 'Wide', symbol: 'WIDE', decimals: 37 },
-      rpcUrls: ['https://rpc.wide.example'],
-    });
-  });
   const notice = () =>
     settingsEval(window, `document.querySelector('#chains-view [data-chain-decimals-notice]')?.textContent?.trim() ?? null`);
-  await settingsEval(window, `location.hash = 'general'`);
-  await expect
-    .poll(() => settingsEval(window, `location.hash = 'networks/424243'; location.hash`))
-    .toBe('#networks/424243');
-  await expect.poll(notice).toBe(
-    "Its currency is saved with 37 decimals, more than the wallet takes (0 to 36), so the wallet can't send it. If that number is wrong, remove this chain and add it again with the right one. If it's right, keep the chain to keep its payment history."
-  );
-  // A chain within the range says nothing.
-  await settingsEval(
-    window,
-    `window.freedomAPI.addChain({ chainId: 424244, name: 'SixNet', nativeCurrency: { name: 'Six', symbol: 'SIX', decimals: 6 } }, ['https://rpc.six.example'])`
-  );
-  await settingsEval(window, `location.hash = 'general'`);
-  await expect
-    .poll(() => settingsEval(window, `location.hash = 'networks/424244'; location.hash`))
-    .toBe('#networks/424244');
-  await expect
-    .poll(() => settingsEval(window, `document.querySelector('#chains-view .section-title')?.textContent`))
-    .toBe('SixNet');
-  expect(await notice()).toBeNull();
+  const open = async (chainId, name) => {
+    await settingsEval(window, `location.hash = 'general'`);
+    await expect
+      .poll(() => settingsEval(window, `location.hash = 'networks/${chainId}'; location.hash`))
+      .toBe(`#networks/${chainId}`);
+    await expect
+      .poll(() => settingsEval(window, `document.querySelector('#chains-view .section-title')?.textContent`))
+      .toBe(name);
+  };
+  const said = (decimals) =>
+    `Its currency is saved with ${decimals} decimals. Freedom supports only chains whose currency has 18 decimals, so the wallet can't send it. If that number is wrong, remove this chain and add it again with 18. If it's right, keep the chain to keep its payment history.`;
+  await open(424243, 'WideNet');
+  await expect.poll(notice).toBe(said(37));
+  await open(424245, 'SixNet');
+  await expect.poll(notice).toBe(said(6));
+  const nativeOf = (chainId) =>
+    settingsEval(window, `window.freedomAPI.getTokens(${chainId}).then((r) => r.success ? r.tokens['${chainId}:native'] ?? null : 'failed')`);
+  const chainSaved = (chainId) =>
+    settingsEval(window, `window.freedomAPI.getNetworkConfig().then((r) => r.success ? Boolean(r.networks['${chainId}']) : 'failed')`);
+  // Neither has its currency in the wallet.
+  expect(await nativeOf(424243)).toBeNull();
+  expect(await nativeOf(424245)).toBeNull();
 
-  // Leave the shared fixture as it was found.
-  await settingsEval(window, `window.freedomAPI.removeChain('424243')`);
-  await settingsEval(window, `window.freedomAPI.removeChain('424244')`);
+  // A chain whose currency has other decimals isn't added, nor one added
+  // before updated to them.
+  const refused = { success: false, error: 'Freedom supports only chains whose currency has 18 decimals.' };
+  for (const [chainId, decimals] of [[424246, 6], [424246, 0], [424246, null], [424245, 6]]) {
+    expect(
+      await settingsEval(
+        window,
+        `window.freedomAPI.addChain({ chainId: ${chainId}, name: 'OddNet', nativeCurrency: { name: 'Odd', symbol: 'ODD', decimals: ${JSON.stringify(decimals)} } }, ['https://rpc.odd.example'])`
+      )
+    ).toEqual(refused);
+  }
+  expect(await chainSaved(424246)).toBe(false);
+  // SixNet is kept as it was.
+  expect(
+    await settingsEval(window, `window.freedomAPI.getNetworkConfig().then((r) => r.networks['424245']?.nativeCurrency?.decimals)`)
+  ).toBe(6);
+
+  // A chain with 18 is added with its currency, and says nothing.
+  expect(
+    await settingsEval(
+      window,
+      `window.freedomAPI.addChain({ chainId: 424244, name: 'EightNet', nativeCurrency: { name: 'Eight', symbol: 'EIGHT', decimals: 18 } }, ['https://rpc.eight.example'])`
+    )
+  ).toMatchObject({ success: true });
+  await open(424244, 'EightNet');
+  expect(await notice()).toBeNull();
+  expect(await nativeOf(424244)).toMatchObject({ symbol: 'EIGHT', decimals: 18 });
+
+  // Removed, a chain's currency goes with it, the one left out included.
+  for (const chainId of [424243, 424244, 424245]) {
+    expect(await settingsEval(window, `window.freedomAPI.removeChain('${chainId}')`)).toEqual({ success: true });
+  }
+  expect(Object.keys(JSON.parse(fs.readFileSync(freedomPath(userDataDir, 'custom-tokens.json'), 'utf-8')))).toEqual([]);
+});
+
+// freedom-browser #1665: the add-chain form refuses a currency that doesn't
+// have 18 decimals before asking main, and the catalog marks a chain it can't
+// add rather than offering it.
+test('adding a chain: the form and the catalog take only currencies of 18 decimals', async ({
+  window,
+  electronApp,
+  userDataDir,
+}) => {
+  // The catalog as chainlist.org would answer, cached fresh before the first
+  // search reads it, so nothing is downloaded.
+  const fs = require('fs');
+  const { freedomPath } = require('../test/helpers/freedom-path');
+  await openSettings(window, expect);
+  fs.writeFileSync(
+    freedomPath(userDataDir, 'chain-catalog.json'),
+    JSON.stringify({
+      fetchedAt: Date.now(),
+      chains: [
+        {
+          chainId: 728126428,
+          name: 'Tron Mainnet',
+          shortName: 'tron',
+          tvl: 2,
+          nativeCurrency: { name: 'Tron', symbol: 'TRX', decimals: 6 },
+          rpc: ['https://rpc.tron.example'],
+        },
+        {
+          chainId: 424247,
+          name: 'Tron Eighteen',
+          shortName: 'tron18',
+          tvl: 1,
+          nativeCurrency: { name: 'Eighteen', symbol: 'TE', decimals: 18 },
+          rpc: ['https://rpc.tron18.example', 'https://rpc2.tron18.example'],
+        },
+      ],
+    })
+  );
+  let page;
+  await expect
+    .poll(() => {
+      page = electronApp.windows().find((candidate) => candidate.url().includes('/pages/settings.html'));
+      return Boolean(page);
+    })
+    .toBe(true);
+  await page.evaluate(() => {
+    location.hash = 'networks';
+  });
+  await expect.poll(() => page.locator('#chains-view .net-row').count()).toBeGreaterThan(0);
+  await page.locator('#chains-view button[data-action="add-chain"]').click();
+  await expect(page.locator('#chains-view .section-title')).toHaveText('Add a chain');
+
+  await page.locator('#chain-search-input').fill('tron');
+  const tron = page.locator('#chains-view button[data-chain-id="728126428"]');
+  await expect(tron).toBeDisabled();
+  await expect(tron).toHaveAttribute('data-unsupported', '');
+  await expect(tron.locator('.net-row-name')).toHaveText('Tron Mainnet — not supported');
+  await expect(tron.locator('.net-row-sub')).toHaveText('chain 728126428 · 1 RPC · its currency has 6 decimals, not 18');
+  const eighteen = page.locator('#chains-view button[data-chain-id="424247"]');
+  await expect(eighteen).toBeEnabled();
+  await expect(eighteen.locator('.net-row-name')).toHaveText('Tron Eighteen');
+  await expect(eighteen.locator('.net-row-sub')).toHaveText('chain 424247 · 2 RPCs');
+
+  // The manual form: 6 is refused on the page, with nothing saved.
+  await page.locator('#chains-view [data-action="add-manual"]').click();
+  await page.locator('#man-chainid').fill('424248');
+  await page.locator('#man-name').fill('SixNet');
+  await page.locator('#man-symbol').fill('SIX');
+  await page.locator('#man-decimals').fill('6');
+  await page.locator('#man-rpc').fill('https://rpc.six.example');
+  await page.locator('#chains-view [data-action="submit-manual"]').click();
+  await expect(page.locator('#chains-view .rpc-status.error')).toHaveText(
+    'Freedom supports only chains whose currency has 18 decimals.'
+  );
+  await expect(page.locator('#man-decimals')).toBeFocused();
+  // What the user typed stays on the form.
+  await expect(page.locator('#man-name')).toHaveValue('SixNet');
+  expect(await page.evaluate(() => window.freedomAPI.getNetworkConfig().then((r) => Boolean(r.networks['424248'])))).toBe(false);
 });
 
 // ---------------------------------------------------------------------------

@@ -134,6 +134,29 @@ function usableRpcUrls(chain) {
   return out;
 }
 
+// Freedom adds only chains whose currency has 18 decimals (network-ipc.js,
+// freedom-browser #1665). A catalog entry's decimals are read as main reads
+// them: none given is 18, any other value as `Number()` reads it.
+const NATIVE_DECIMALS = 18;
+
+/** A catalog chain's currency decimals, or null when they aren't a number. */
+function currencyDecimals(chain) {
+  const given = chain.nativeCurrency?.decimals;
+  const decimals = given === undefined ? NATIVE_DECIMALS : Number(given);
+  return Number.isFinite(decimals) ? decimals : null;
+}
+
+/**
+ * What the add-chain flow shows of a chain's currency: its decimals and
+ * whether Freedom can add the chain (`supported`: they are 18). The search
+ * still lists an unsupported chain, marked, so a search for it says why
+ * rather than finding nothing.
+ */
+function currencySupport(chain) {
+  const decimals = currencyDecimals(chain);
+  return { decimals, supported: decimals === NATIVE_DECIMALS };
+}
+
 function slimChain(chain) {
   return {
     chainId: chain.chainId,
@@ -141,6 +164,7 @@ function slimChain(chain) {
     currency: chain.nativeCurrency?.symbol || null,
     isTestnet: !!chain.isTestnet,
     rpcCount: usableRpcUrls(chain).length,
+    ...currencySupport(chain),
   };
 }
 
@@ -180,6 +204,7 @@ async function getCatalogChain(chainId) {
     rpcUrls: usableRpcUrls(chain),
     explorerUrl: chain.explorers?.[0]?.url || null,
     isTestnet: !!chain.isTestnet,
+    ...currencySupport(chain),
   };
 }
 

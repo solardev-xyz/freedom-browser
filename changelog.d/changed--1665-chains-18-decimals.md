@@ -1,0 +1,3 @@
+- Freedom now adds only chains whose currency has 18 decimals, as every mainstream EVM chain's does ([#1665](https://github.com/solardev-xyz/freedom-browser/issues/1665))
+  - The chain catalogue marks the others as not supported
+  - A chain you added before with other decimals stays, with its payment history; its page says the wallet can't send its currency

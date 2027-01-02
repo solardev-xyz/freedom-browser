@@ -313,6 +313,56 @@ describe('the snapshot (freedom-core #784)', () => {
     expect(JSON.parse(mockFiles['custom-tokens.json'])).toEqual(custom);
   });
 
+  // freedom-browser #1665: a chain's native currency has 18 decimals or
+  // isn't in the wallet. One saved before with others is left out, and kept
+  // in the file with its chain (network-registry.js keeps that, with its
+  // payment history); none with others is added, through network-ipc.js or
+  // this module's own channel. An ERC-20's decimals are unchanged.
+  test('a native currency is in the wallet only with 18 decimals', async () => {
+    const custom = {
+      '777:native': { chainId: 777, address: null, symbol: 'SIX', name: 'Six', decimals: 6, builtin: false },
+      '778:native': { chainId: 778, address: null, symbol: 'WIDE', name: 'Wide', decimals: 37, builtin: false },
+      '779:native': { chainId: 779, address: null, symbol: 'ZERO', name: 'Zero', decimals: 0, builtin: false },
+      '780:native': { chainId: 780, symbol: 'NOADDR', name: 'No address', decimals: 6, builtin: false },
+      '781:native': { chainId: 781, address: null, symbol: 'EIGHT', name: 'Eighteen', decimals: 18, builtin: false },
+      '777:0xabc': { chainId: 777, address: '0xabc', symbol: 'USDX', name: 'Six on 777', decimals: 6, builtin: false },
+    };
+    reload({ custom });
+    const keys = Object.keys(registry.getTokens()).filter((key) => /^7[0-9]{2}:/.test(key));
+    expect(keys.sort()).toEqual(['777:0xabc', '781:native']);
+    expect(registry.getToken('777:native')).toBeNull();
+    expect(registry.assetCurrent({ chainId: 777, address: null, decimals: 6 })).toBe(false);
+    expect(registry.assetCurrent({ chainId: 781, address: null, decimals: 18, symbol: 'EIGHT' })).toBe(true);
+    // Nothing was rewritten.
+    expect(mockWriteFileAtomicSync).not.toHaveBeenCalled();
+    expect(JSON.parse(mockFiles['custom-tokens.json'])).toEqual(custom);
+
+    const refused = { success: false, error: 'Freedom supports only chains whose currency has 18 decimals.' };
+    for (const address of [null, undefined, '']) {
+      for (const decimals of [0, 6, 17, 36]) {
+        expect(registry.addCustomToken({ chainId: 782, address, symbol: 'ODD', decimals })).toEqual(refused);
+      }
+    }
+    const { createIpcMainMock } = require('../../test/helpers/main-process-test-utils');
+    const ipcMain = createIpcMainMock();
+    require('electron').ipcMain.handle = ipcMain.handle;
+    registry.registerTokenRegistryIpc();
+    await expect(ipcMain.invoke('tokens:add-token', { chainId: 782, address: null, symbol: 'ODD', decimals: 6 })).resolves.toEqual(refused);
+    expect(mockWriteFileAtomicSync).not.toHaveBeenCalled();
+    expect(registry.getToken('782:native')).toBeNull();
+
+    expect(registry.addCustomToken({ chainId: 782, address: null, symbol: 'ODD', decimals: 18 })).toMatchObject({
+      success: true,
+      key: '782:native',
+      token: { decimals: 18 },
+    });
+    expect(registry.addCustomToken({ chainId: 782, address: '0xdef', symbol: 'USDY', decimals: 6 })).toMatchObject({
+      success: true,
+      key: '782:0xdef',
+      token: { decimals: 6 },
+    });
+  });
+
   test('a custom token is added only with decimals and a chain ID that is one', () => {
     expect(registry.addCustomToken({ chainId: 8453, address: '0xabc', symbol: 'X' })).toEqual({
       success: false,

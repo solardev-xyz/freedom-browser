@@ -111,12 +111,50 @@ describe('getCatalogChain', () => {
       rpcUrls: ['https://eth.llamarpc.com'],
       explorerUrl: 'https://etherscan.io',
       isTestnet: false,
+      decimals: 18,
+      supported: true,
     });
   });
 
   test('unknown chainId returns null', async () => {
     mockFetchOnce(CATALOG);
     expect(await catalog.getCatalogChain(999)).toBeNull();
+  });
+});
+
+// freedom-browser #1665: Freedom adds only chains whose currency has 18
+// decimals. The catalog still lists the others, marked, so a search for one
+// says why instead of finding nothing; none given reads as 18, as main
+// reads it.
+describe('currency decimals', () => {
+  const ODD = [
+    { chainId: 728126428, name: 'Tron Mainnet', shortName: 'tron', nativeCurrency: { name: 'Tron', symbol: 'TRX', decimals: 6 }, rpc: ['https://rpc.tron.example'] },
+    { chainId: 4160, name: 'Algorand', shortName: 'algo', nativeCurrency: { name: 'Algo', symbol: 'ALGO', decimals: '6' }, rpc: [] },
+    { chainId: 5000, name: 'No decimals', shortName: 'nd', nativeCurrency: { name: 'Nd', symbol: 'ND' }, rpc: [] },
+    { chainId: 5001, name: 'No currency', shortName: 'nc', rpc: [] },
+    { chainId: 5002, name: 'Null decimals', shortName: 'nul', nativeCurrency: { symbol: 'NUL', decimals: null }, rpc: [] },
+    { chainId: 5003, name: 'Word decimals', shortName: 'wd', nativeCurrency: { symbol: 'WD', decimals: 'eighteen' }, rpc: [] },
+    { chainId: 5004, name: 'Eighteen', shortName: 'e', nativeCurrency: { symbol: 'E', decimals: 18 }, rpc: [] },
+  ];
+
+  test('a search marks each chain supported or not, with its decimals', async () => {
+    mockFetchOnce(ODD);
+    const hits = await catalog.searchChains('');
+    expect(Object.fromEntries(hits.map((c) => [c.chainId, [c.decimals, c.supported]]))).toEqual({
+      728126428: [6, false],
+      4160: [6, false],
+      5000: [18, true],
+      5001: [18, true],
+      5002: [0, false],
+      5003: [null, false],
+      5004: [18, true],
+    });
+  });
+
+  test("a chain's record says the same", async () => {
+    mockFetchOnce(ODD);
+    expect(await catalog.getCatalogChain(728126428)).toMatchObject({ decimals: 6, supported: false });
+    expect(await catalog.getCatalogChain(5000)).toMatchObject({ decimals: 18, supported: true });
   });
 });
 

@@ -1726,7 +1726,9 @@ async function handleSendMax() {
     }
     if (!current()) return;
     sendMaxRun = null;
-    const amount = formatWeiToDecimal(maxWei, token.decimals || 18);
+    // With the decimals Confirm parses it with: a native currency's are
+    // always 18 (freedom-browser #1665).
+    const amount = formatWeiToDecimal(maxWei, token.decimals);
     sendAmountInput.value = amount;
     sendMaxFor = tokenKey;
     sendTxState.maxIntent = { tokenKey, chainId, amount };
@@ -2255,7 +2257,7 @@ async function applyMaxIntent(intent, token, estimateParams, l1FeeWei, isStale =
     throw new Error('The amount changed. Press Continue again.');
   }
 
-  const amount = formatWeiToDecimal(maxWei, token.decimals || 18);
+  const amount = formatWeiToDecimal(maxWei, token.decimals);
   sendTxState.amount = amount;
   intent.amount = amount;
   if (sendAmountInput) sendAmountInput.value = amount;

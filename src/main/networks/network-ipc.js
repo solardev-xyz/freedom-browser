@@ -127,27 +127,30 @@ function normalizeChainForStorage(chain) {
     : chain;
 }
 
-// The decimals a token's amounts can be computed with (token-registry.js
-// `addCustomToken` takes no others).
-const MAX_DECIMALS = 36;
+// The only decimals a chain's native currency may have (freedom-browser
+// #1665): an EVM chain's value is always in wei, and the wallet reads every
+// native amount with 18 (balances, fees, approvals, the Send review, the
+// Agent, a phone). token-registry.js takes no native token with others, and
+// the core's built-in chains all have 18 (core-builtins.js).
+const NATIVE_DECIMALS = 18;
+const NATIVE_DECIMALS_ERROR = 'Freedom supports only chains whose currency has 18 decimals.';
 
 /**
  * A custom chain's native token, `{ token }`, or `{ error }` when the
- * chain can't have one: no currency symbol, or decimals that aren't a
- * whole number from 0 to 36. The decimals are read as the base read them
- * (`Number(decimals)`: none given is 18, an explicit null 0, "6" is 6),
- * and `addChain` saves the chain with the same number (Codex on
- * freedom-browser #1663, D1, E1). Checked before the chain is saved: no
- * chain is added without its native token.
+ * chain can't have one: no currency symbol, or a currency that doesn't
+ * have 18 decimals. None given is 18; any value given is read as the base
+ * read it (`Number(decimals)`: "18" is 18, an explicit null is 0, and so
+ * refused, as #1663 read it) and must be 18. `addChain` saves the chain
+ * with 18 too. Checked before the chain is saved: no chain is added
+ * without its native token.
  */
 function nativeTokenForChain(chain, chainId) {
   const nativeCurrency = chain?.nativeCurrency || {};
   const symbol = String(nativeCurrency.symbol || chain?.nativeSymbol || '').trim();
   if (!symbol) return { error: 'A chain needs its currency symbol' };
   const given = nativeCurrency.decimals;
-  const decimals = given === undefined ? 18 : Number(given);
-  if (!Number.isInteger(decimals) || decimals < 0 || decimals > MAX_DECIMALS) {
-    return { error: `Currency decimals must be a whole number from 0 to ${MAX_DECIMALS}` };
+  if (given !== undefined && Number(given) !== NATIVE_DECIMALS) {
+    return { error: NATIVE_DECIMALS_ERROR };
   }
   return {
     token: {
@@ -155,7 +158,7 @@ function nativeTokenForChain(chain, chainId) {
       address: null,
       symbol,
       name: String(nativeCurrency.name || symbol).trim() || symbol,
-      decimals,
+      decimals: NATIVE_DECIMALS,
     },
   };
 }
@@ -294,10 +297,10 @@ async function withBuiltins(answer) {
 
 /**
  * Add a user-defined chain, or update one added before, with its native
- * token: balances iterate token entries, and the Send form computes a
- * native amount with the token's decimals. The two are saved together or
- * not at all (Codex on freedom-browser #1663, D1): a chain whose native
- * token can't be had (no symbol, decimals outside 0 to 36) is refused
+ * token: balances iterate token entries, and the Send form picks the
+ * native currency from them. The two are saved together or not at all
+ * (Codex on freedom-browser #1663, D1): a chain whose native token can't
+ * be had (no symbol, a currency that doesn't have 18 decimals) is refused
  * before anything is saved, and one whose token the registry then
  * refuses (a failed save) is put back as it was, with that refusal.
  */
@@ -305,8 +308,8 @@ async function addChain(chain, rpcUrls, options) {
   let normalizedChain = normalizeChainForStorage(chain);
   const native = nativeTokenForChain(normalizedChain, normalizedChain?.chainId);
   if (native.error) return { success: false, error: native.error };
-  // The chain's currency with the decimals its native token gets, so the
-  // two records agree (the Payments page reads the chain's).
+  // The chain's currency with its 18 decimals, as its native token has
+  // them, so the two records agree (the Payments page reads the chain's).
   if (normalizedChain?.nativeCurrency && typeof normalizedChain.nativeCurrency === 'object') {
     normalizedChain = {
       ...normalizedChain,
