@@ -116,6 +116,10 @@ describe('adopt', () => {
     'a chain twice': (a) => a.chains.push({ ...a.chains[0] }),
     'a chain without a name': (a) => (a.chains[0].name = ''),
     'native decimals past 36': (a) => (a.chains[0].native.decimals = 37),
+    // Until the wallet carries other native decimals (freedom-browser
+    // #1665; Codex on freedom-browser #1663, D3).
+    'a native currency of 6 decimals': (a) => (a.chains[1].native.decimals = 6),
+    'a native currency of 0 decimals': (a) => (a.chains[2].native.decimals = 0),
     'an explorer over http': (a) => (a.chains[0].explorer = 'http://etherscan.io'),
     'an explorer with a path': (a) => (a.chains[0].explorer = 'https://etherscan.io/x'),
     'an explorer with a trailing slash': (a) => (a.chains[0].explorer = 'https://etherscan.io/'),

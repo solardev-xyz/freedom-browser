@@ -3889,8 +3889,10 @@ freedomAPI.onSettingsUpdated?.((settings) => {
         failManual('RPC URL is required');
         return;
       }
-      if (!Number.isInteger(decimals) || decimals < 0) {
-        failManual('Currency decimals must be a non-negative whole number', 'man-decimals');
+      // The range the wallet's tokens take (token-registry.js): main
+      // refuses a chain whose native token it couldn't add.
+      if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) {
+        failManual('Currency decimals must be a whole number from 0 to 36', 'man-decimals');
         return;
       }
       await submitAddChain(

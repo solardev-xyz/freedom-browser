@@ -267,6 +267,23 @@ describe("the built-in chains are the core's (freedom-core #784)", () => {
     expect(Object.keys(written).sort()).toEqual(['100', '4242', '777']);
   });
 
+  // Codex on freedom-browser #1663, D1: an add whose native token couldn't
+  // be registered puts the chain back as it was (network-ipc.js).
+  test('a custom chain is read back as stored, and put back after a failed add', () => {
+    const record = { chainId: 780, name: 'Mine', nativeSymbol: 'SIX', nativeCurrency: { name: 'Six', symbol: 'SIX', decimals: 6 }, rpcUrls: [] };
+    setFiles({ custom: { '780': record } });
+    const before = registry.getCustomChain(780);
+    expect(before).toEqual(record);
+    expect(registry.getCustomChain(781)).toBeNull();
+    registry.addCustomChain({ ...record, nativeCurrency: { ...record.nativeCurrency, decimals: 36 } });
+    registry.addCustomChain({ chainId: 781, name: 'New', nativeSymbol: 'NEW' });
+    registry.restoreCustomChain(780, before);
+    registry.restoreCustomChain(781, null);
+    const written = JSON.parse(mockFiles['custom-chains.json']);
+    expect(written).toEqual({ '780': record });
+    expect(registry.getNetwork(780)).toMatchObject({ nativeCurrency: { decimals: 6 } });
+  });
+
   // Codex on freedom-browser #1663 (A6).
   test("a saved override sets only a network's policy: never its ID, name, currency or explorer", () => {
     setFiles({

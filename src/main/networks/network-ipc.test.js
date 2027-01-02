@@ -25,6 +25,9 @@ function loadNetworkIpc(options = {}) {
     resetEndpointSourceCoverage: jest.fn(() => ({ success: true })),
     addCustomChain: jest.fn(() => ({ success: true, chainId: '777' })),
     removeCustomChain: jest.fn(() => ({ success: true })),
+    // A chain as custom-chains.json had it before an add, and put back.
+    getCustomChain: jest.fn(() => null),
+    restoreCustomChain: jest.fn(),
     // The running core answered its built-in chains (core-builtins.js).
     builtinsReady: jest.fn(async () => {}),
     validateRpcUrl: jest.fn((url) =>
@@ -110,7 +113,7 @@ describe('network-ipc', () => {
     });
     let answered = null;
     const chains = ctx.ipcMain.invoke('networks:get-chains').then((answer) => (answered = answer));
-    const added = ctx.ipcMain.invoke('networks:add-chain', { chainId: 777, name: 'Mine' }, []);
+    const added = ctx.ipcMain.invoke('networks:add-chain', { chainId: 777, name: 'Mine', nativeSymbol: 'MINE' }, []);
     await new Promise((resolve) => setImmediate(resolve));
     expect(answered).toBeNull();
     expect(ctx.registry.addCustomChain).not.toHaveBeenCalled();
@@ -240,6 +243,44 @@ describe('network-ipc', () => {
       IPC.SETTINGS_UPDATED,
       expect.objectContaining({ networkConfigUpdated: true })
     );
+  });
+
+  // Codex on freedom-browser #1663, D1: a chain and its native token are
+  // saved together or not at all. Decimals the registry wouldn't take, or
+  // no currency symbol, refuse the add before anything is saved; a token
+  // the registry then refuses (a failed save) puts the chain back as it
+  // was, the update of one added before included.
+  test('add-chain saves a chain only with its native token', async () => {
+    const ctx = loadNetworkIpc();
+    const chain = (decimals) => ({ chainId: 777, name: 'Odd Chain', nativeCurrency: { name: 'Odd Gas', symbol: 'ODD', decimals } });
+    for (const bad of [37, -1, 1.5, 'six']) {
+      await expect(ctx.ipcMain.invoke('networks:add-chain', chain(bad), ['https://rpc.odd.example'])).resolves.toEqual({
+        success: false,
+        error: 'Currency decimals must be a whole number from 0 to 36',
+      });
+    }
+    await expect(ctx.ipcMain.invoke('networks:add-chain', { chainId: 777, name: 'No symbol' }, ['https://rpc.odd.example'])).resolves.toEqual({
+      success: false,
+      error: 'A chain needs its currency symbol',
+    });
+    expect(ctx.registry.addCustomChain).not.toHaveBeenCalled();
+    expect(ctx.tokenRegistry.addCustomToken).not.toHaveBeenCalled();
+    // None given: 18, as before.
+    await ctx.ipcMain.invoke('networks:add-chain', chain(undefined), ['https://rpc.odd.example']);
+    expect(ctx.tokenRegistry.addCustomToken).toHaveBeenLastCalledWith(expect.objectContaining({ decimals: 18 }));
+
+    // Re-added with 36 after 6, the token's save failing: the chain is put back.
+    const before = { chainId: 777, name: 'Odd Chain', nativeSymbol: 'ODD', nativeCurrency: { name: 'Odd Gas', symbol: 'ODD', decimals: 6 }, rpcUrls: [] };
+    const failing = loadNetworkIpc({
+      registry: { getCustomChain: jest.fn(() => before) },
+      tokenRegistry: { addCustomToken: jest.fn(() => ({ success: false, error: 'Failed to save custom token' })) },
+    });
+    await expect(failing.ipcMain.invoke('networks:add-chain', chain(36), ['https://rpc.odd.example'])).resolves.toEqual({
+      success: false,
+      error: "The chain wasn't saved: its currency couldn't be added (Failed to save custom token)",
+    });
+    expect(failing.registry.restoreCustomChain).toHaveBeenCalledWith('777', before);
+    expect(failing.chain.chainSettingsChanged).not.toHaveBeenCalled();
   });
 
   test('add-chain registers the native token with catalog decimals', async () => {

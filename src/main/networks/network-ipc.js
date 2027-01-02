@@ -127,18 +127,34 @@ function normalizeChainForStorage(chain) {
     : chain;
 }
 
+// The decimals a token's amounts can be computed with (token-registry.js
+// `addCustomToken` takes no others).
+const MAX_DECIMALS = 36;
+
+/**
+ * A custom chain's native token, `{ token }`, or `{ error }` when the
+ * chain can't have one: no currency symbol, or decimals that aren't a
+ * whole number from 0 to 36 (none given: 18, as before). Checked before
+ * the chain is saved: no chain is added without its native token
+ * (Codex on freedom-browser #1663, D1).
+ */
 function nativeTokenForChain(chain, chainId) {
   const nativeCurrency = chain?.nativeCurrency || {};
   const symbol = String(nativeCurrency.symbol || chain?.nativeSymbol || '').trim();
-  if (!symbol) return null;
-
-  const decimals = Number(nativeCurrency.decimals);
+  if (!symbol) return { error: 'A chain needs its currency symbol' };
+  const given = nativeCurrency.decimals;
+  const decimals = given === undefined || given === null ? 18 : Number(given);
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > MAX_DECIMALS) {
+    return { error: `Currency decimals must be a whole number from 0 to ${MAX_DECIMALS}` };
+  }
   return {
-    chainId: Number(chainId),
-    address: null,
-    symbol,
-    name: String(nativeCurrency.name || symbol).trim() || symbol,
-    decimals: Number.isInteger(decimals) && decimals >= 0 ? decimals : 18,
+    token: {
+      chainId: Number(chainId),
+      address: null,
+      symbol,
+      name: String(nativeCurrency.name || symbol).trim() || symbol,
+      decimals,
+    },
   };
 }
 
@@ -274,20 +290,33 @@ async function withBuiltins(answer) {
   return answer();
 }
 
+/**
+ * Add a user-defined chain, or update one added before, with its native
+ * token: balances iterate token entries, and the Send form computes a
+ * native amount with the token's decimals. The two are saved together or
+ * not at all (Codex on freedom-browser #1663, D1): a chain whose native
+ * token can't be had (no symbol, decimals outside 0 to 36) is refused
+ * before anything is saved, and one whose token the registry then
+ * refuses (a failed save) is put back as it was, with that refusal.
+ */
 async function addChain(chain, rpcUrls, options) {
+  const normalizedChain = normalizeChainForStorage(chain);
+  const native = nativeTokenForChain(normalizedChain, normalizedChain?.chainId);
+  if (native.error) return { success: false, error: native.error };
   const error = await addedServesItsChain(chain, rpcUrls, options);
   if (error) return { success: false, error };
-  const normalizedChain = normalizeChainForStorage(chain);
+  const previous = registry.getCustomChain(normalizedChain?.chainId);
   const result = registry.addCustomChain(normalizedChain, rpcUrls || []);
-  if (result.success) {
-    // Register the chain's native asset so the wallet fetches its
-    // balance — balances iterate token entries, and a custom chain
-    // has none otherwise. Best-effort: a chain with no currency
-    // symbol simply gets no native token.
-    const nativeToken = nativeTokenForChain(normalizedChain, result.chainId);
-    if (nativeToken) tokenRegistry.addCustomToken(nativeToken);
-    refreshDownstream();
+  if (!result.success) return result;
+  const registered = tokenRegistry.addCustomToken({ ...native.token, chainId: Number(result.chainId) });
+  if (!registered?.success) {
+    registry.restoreCustomChain(result.chainId, previous);
+    return {
+      success: false,
+      error: `The chain wasn't saved: its currency couldn't be added (${registered?.error || 'unknown error'})`,
+    };
   }
+  refreshDownstream();
   return result;
 }
 

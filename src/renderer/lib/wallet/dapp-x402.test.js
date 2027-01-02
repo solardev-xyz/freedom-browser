@@ -1849,6 +1849,44 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(pay.disabled).toBe(true);
   });
 
+  // Codex on freedom-browser #1663, D2: the card's first unlock check and a
+  // reread's share one generation. The first check answering after a token
+  // reread's check is written over nothing, whichever it says: locked then
+  // unlocked (Pay would come back over a locked vault), or the reverse
+  // (Pay would go under an unlocked one).
+  test.each([
+    ['locked', 'unlocked'],
+    ['unlocked', 'locked'],
+  ])("a reread's unlock check (%s) stands over the card's first one answering after it (%s)", async (reread, first) => {
+    const ctx = await loadDappX402();
+    const listeners = {};
+    for (const [event, handler] of window.addEventListener.mock.calls) listeners[event] = handler;
+    const statuses = [];
+    window.identity.getStatus.mockImplementation(() => new Promise((resolve) => statuses.push(resolve)));
+    const showing = ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    // The card's first unlock check is out.
+    expect(statuses).toHaveLength(1);
+    listeners['tokens:changed']({ detail: { version: 9 } });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(statuses).toHaveLength(2);
+    const pay = ctx.elements['x402-approval-approve'];
+    const unlock = ctx.elements['x402-approval-unlock'];
+    statuses[1]({ isUnlocked: reread === 'unlocked' });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const shown = () => ({ locked: !unlock.classList.contains('hidden'), pay: !pay.disabled });
+    const after = reread === 'locked' ? { locked: true, pay: false } : { locked: false, pay: true };
+    expect(shown()).toEqual(after);
+    // The first check answers last: nothing of it is written.
+    statuses[0]({ isUnlocked: first === 'unlocked' });
+    await showing;
+    await flushMicrotasks();
+    expect(shown()).toEqual(after);
+  });
+
   test("main's refusal of a changed token reads the card again, with nothing asked", async () => {
     const ctx = await loadDappX402();
     await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });

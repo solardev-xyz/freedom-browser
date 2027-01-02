@@ -812,6 +812,25 @@ function addCustomChain(def, rpcUrls = []) {
   return { success: true, chainId: cid };
 }
 
+/** The user-defined chain `chainId` as custom-chains.json holds it, or null. */
+function getCustomChain(chainId) {
+  const stored = readCustomChains()[String(chainId)];
+  return stored && typeof stored === 'object' ? JSON.parse(JSON.stringify(stored)) : null;
+}
+
+/**
+ * Put back the user-defined chain `chainId` as it was before an add
+ * (`previous`, from getCustomChain; null: there was none): an add whose
+ * native token couldn't be registered leaves no trace (network-ipc.js).
+ */
+function restoreCustomChain(chainId, previous) {
+  const cid = String(chainId);
+  const customChains = readCustomChains();
+  if (previous) customChains[cid] = previous;
+  else delete customChains[cid];
+  writeCustomChains(customChains);
+}
+
 // Remove a user-defined chain. Its catalogue RPCs are part of the
 // definition and go with it; this also drops the chain's network
 // override and any hand-added endpoint source that covered only this
@@ -867,6 +886,8 @@ module.exports = {
   restoreEndpointSource,
   resetEndpointSourceCoverage,
   addCustomChain,
+  getCustomChain,
+  restoreCustomChain,
   removeCustomChain,
   invalidate,
   builtinsReady,

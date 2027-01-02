@@ -1200,10 +1200,28 @@ async function refreshInsufficientBalances() {
   }
 }
 
+/**
+ * One more unlock generation for `card`: every unlock check on it (the
+ * first, a reread's, an unlock's, a failure's) and every reread takes
+ * one, and only the latest check's answer is written (Codex on
+ * freedom-browser #1663, C3 and D2). Returns the generation taken.
+ */
+function nextUnlockGeneration(card) {
+  if (!card) return 0;
+  card.unlockGeneration = (card.unlockGeneration ?? 0) + 1;
+  return card.unlockGeneration;
+}
+
 // `isCurrent`: whether what is read is still to be shown, on the card it
 // was read for. Read first, written after (#1599): an answer for an older
-// card or turn changes nothing of the card up now.
+// card or turn changes nothing of the card up now. Nor does one overtaken
+// by a newer check or reread of the same card, or one answering while its
+// payment is being signed: written only while it is the card's latest
+// (`nextUnlockGeneration`). Resolves whether it was written.
 async function checkUnlockState(isCurrent = () => true) {
+  const card = pending;
+  const generation = nextUnlockGeneration(card);
+  const latest = () => !card || (pending === card && card.unlockGeneration === generation && !card.signing);
   let state;
   try {
     // Device accounts sign payment authorizations on the device — no
@@ -1231,7 +1249,8 @@ async function checkUnlockState(isCurrent = () => true) {
     console.error('[x402] failed to check vault status:', err);
     state = { failed: true };
   }
-  if (!isCurrent()) return;
+  if (!isCurrent() || !latest()) return false;
+  if (card) card.unlockWritten = generation;
 
   if (state.unlocked) {
     // Either way: drop locked-mode collapse + re-derive Pay-button state
@@ -1242,7 +1261,7 @@ async function checkUnlockState(isCurrent = () => true) {
     screen?.classList.remove('is-locked');
     unlockBlock?.classList.add('hidden');
     if (pending) renderCard();
-    return;
+    return true;
   }
   if (state.failed) {
     // Treat status-check failure as locked — show the unlock UI in its
@@ -1254,7 +1273,7 @@ async function checkUnlockState(isCurrent = () => true) {
     touchIdBtn?.classList.add('hidden');
     passwordLink?.classList.add('hidden');
     passwordSection?.classList.remove('hidden');
-    return;
+    return true;
   }
 
   // Collapse to just the site header + unlock block + Reject — the CSS
@@ -1274,6 +1293,7 @@ async function checkUnlockState(isCurrent = () => true) {
     passwordLink?.classList.add('hidden');
     passwordSection?.classList.add('hidden');
   }
+  return true;
 }
 
 // The unlocks answer for the card they were pressed on: a newer card's
@@ -1544,6 +1564,9 @@ async function rereadCard(request, { reason = 'account' } = {}) {
   const read = (request.rereads ?? 0) + 1;
   request.rereads = read;
   request.rereading = read;
+  // An unlock check still out (the card's first, say) answers for the card
+  // before this read: nothing of it is written now.
+  nextUnlockGeneration(request);
   if (pending === request && !request.signing) approveBtn.disabled = true;
   // Another card now, or a newer read of this one: that one decides.
   const superseded = () => pending !== request || request.rereads !== read;
@@ -1586,8 +1609,10 @@ async function rereadCard(request, { reason = 'account' } = {}) {
   if (superseded()) return;
   request.rereading = null;
   if (request.signing) return;
-  // Pay as the card now is: off while the vault is locked.
-  updatePayButton();
+  // Pay as the card now is (off while the vault is locked), once the
+  // card's latest unlock check is written; a newer one still out sets it
+  // when it answers.
+  if (request.unlockWritten === request.unlockGeneration) updatePayButton();
   // Ended while its unlock state was read (its wait expired): the reason
   // stays, never "Press Pay again" over it (#1599).
   if (request.ended) {
