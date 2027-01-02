@@ -36,12 +36,12 @@
  * - **A valid list** names at least Ethereum, whose policy naming reads,
  *   and Gnosis Chain, which the core pins for Safes and Swarm, and each
  *   token's address in canonical EIP-55 form. Every chain's native
- *   currency has 18 decimals: the wallet formats every native amount with
- *   18 (balances, fees, approvals, the Agent's fee), and until it carries
- *   other native decimals end to end (freedom-browser #1665) a list that
- *   names others is refused whole, so no built-in native currency's units
- *   change under a prompt (Codex on freedom-browser #1663, D3). A refused
- *   answer never replaces main's copy.
+ *   currency has 18 decimals, the only ones Freedom supports (freedom-browser
+ *   #1665): the wallet reads every native amount with 18 (balances, fees,
+ *   approvals, the Agent's fee), so a list that names others is refused
+ *   whole, and no built-in native currency's units change under a prompt
+ *   (Codex on freedom-browser #1663, D3). A refused answer never replaces
+ *   main's copy.
  * - **A copy that changes** (the first list, or a core that answers
  *   another) tells `onChange`'s listeners: the registries drop their
  *   caches, the balance cache is dropped, and core-process.js refreshes

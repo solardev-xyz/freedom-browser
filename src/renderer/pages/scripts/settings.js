@@ -3072,14 +3072,24 @@ freedomAPI.onSettingsUpdated?.((settings) => {
     return addState.results
       .map((c) => {
         const exists = !!config.networks[String(c.chainId)];
+        // A chain whose currency doesn't have 18 decimals can't be added
+        // (freedom-browser #1665): listed, marked, and not offered.
+        const unsupported = !exists && c.supported === false;
         const bits = ['chain ' + c.chainId, c.rpcCount + ' RPC' + (c.rpcCount === 1 ? '' : 's')];
         if (c.isTestnet) bits.push('testnet');
+        if (unsupported) {
+          bits.push(
+            Number.isFinite(c.decimals)
+              ? 'its currency has ' + c.decimals + ' decimals, not 18'
+              : "its currency doesn't have 18 decimals"
+          );
+        }
         return navRow({
-          name: esc(c.name) + (exists ? ' — added' : ''),
+          name: esc(c.name) + (exists ? ' — added' : unsupported ? ' — not supported' : ''),
           sub: esc(bits.join(' · ')),
           action: 'pick-chain',
-          attr: `data-chain-id="${esc(c.chainId)}"`,
-          disabled: exists,
+          attr: `data-chain-id="${esc(c.chainId)}"${unsupported ? ' data-unsupported' : ''}`,
+          disabled: exists || unsupported,
         });
       })
       .join('');
@@ -3116,7 +3126,7 @@ freedomAPI.onSettingsUpdated?.((settings) => {
             <input type="text" class="rpc-input" id="man-symbol" placeholder="Currency symbol (e.g. ETH)" spellcheck="false" value="${esc(f.symbol || '')}" />
           </div>
           <div class="rpc-row" style="margin-bottom: 8px">
-            <input type="number" class="rpc-input" id="man-decimals" placeholder="Currency decimals (e.g. 18)" value="${esc(decimals)}" min="0" step="1" />
+            <input type="number" class="rpc-input" id="man-decimals" placeholder="Currency decimals (18)" value="${esc(decimals)}" min="0" step="1" />
           </div>
           <div class="rpc-row" style="margin-bottom: 8px">
             <input type="text" class="rpc-input" id="man-rpc" placeholder="RPC URL (https://… or http://localhost:8545)" spellcheck="false" value="${esc(f.rpc || '')}" />
@@ -3381,15 +3391,15 @@ freedomAPI.onSettingsUpdated?.((settings) => {
           : `<div class="rpc-block" style="border-top: none"><p class="rpc-hint">${emptyHint}</p></div>`
       }</div>`;
 
-    // A custom chain saved before the wallet took only 0 to 36 currency
-    // decimals (freedom-browser #1663), with more: its currency isn't in
-    // the wallet, so it can't be sent. Said, with what to do: correct a
-    // wrong count by adding the chain again, or keep it for its history,
-    // which goes with it (F2).
-    const currencyDecimals = Number(config.networks[cid]?.nativeCurrency?.decimals);
+    // A custom chain saved before Freedom took only currencies of 18
+    // decimals (freedom-browser #1665), with others: main marks it
+    // (`sendable: false`, network-ipc.js) and sends nothing on it. Said,
+    // with what to do: correct a wrong count by adding the chain again with
+    // 18, or keep it for its history, which goes with it.
+    const unsendable = config.networks[cid]?.sendable === false ? config.networks[cid] : null;
     const decimalsNotice =
-      isCustom && Number.isInteger(currencyDecimals) && currencyDecimals > 36
-        ? `<p class="rpc-status error" data-chain-decimals-notice style="margin-bottom: 16px">Its currency is saved with ${esc(String(currencyDecimals))} decimals, more than the wallet takes (0 to 36), so the wallet can't send it. If that number is wrong, remove this chain and add it again with the right one. If it's right, keep the chain to keep its payment history.</p>`
+      isCustom && unsendable
+        ? `<p class="rpc-status error" data-chain-decimals-notice style="margin-bottom: 16px">Its currency is saved with ${esc(String(unsendable.currencyDecimals))} decimals. Freedom supports only chains whose currency has 18 decimals, so it sends nothing on this chain. If that number is wrong, remove this chain and add it again with 18. If it's right, keep the chain to keep its payment history.</p>`
         : '';
     view.innerHTML = `
       <button type="button" class="back-link" data-action="back">‹ Networks</button>
@@ -3900,10 +3910,10 @@ freedomAPI.onSettingsUpdated?.((settings) => {
         failManual('RPC URL is required');
         return;
       }
-      // The range the wallet's tokens take (token-registry.js): main
-      // refuses a chain whose native token it couldn't add.
-      if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) {
-        failManual('Currency decimals must be a whole number from 0 to 36', 'man-decimals');
+      // Freedom adds only chains whose currency has 18 decimals, as main
+      // does (network-ipc.js, freedom-browser #1665).
+      if (decimals !== 18) {
+        failManual('Freedom supports only chains whose currency has 18 decimals.', 'man-decimals');
         return;
       }
       await submitAddChain(

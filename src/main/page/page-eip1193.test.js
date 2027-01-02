@@ -161,6 +161,11 @@ function setup({ deviceDeps = {}, coreSendDeps = {}, coreClient = null, chainSer
     // (safe-accounts.js `checkRecord`), and, while set, its refusal.
     safeChecks: [],
     safeRefusal: null,
+    // The chains Freedom sends nothing on (network-registry.js
+    // `chainSendable`, freedom-browser #1665), and, while set, the check's
+    // own failure.
+    unsendable: new Set(),
+    sendableFailure: null,
   };
   const networks = {
     1: { name: 'Ethereum', nativeSymbol: 'ETH' },
@@ -208,6 +213,10 @@ function setup({ deviceDeps = {}, coreSendDeps = {}, coreClient = null, chainSer
     checkSafeAccounts: async (safeIndex) => {
       state.safeChecks.push(safeIndex);
       if (state.safeRefusal) throw state.safeRefusal;
+    },
+    unsendableChain: (chainId) => {
+      if (state.sendableFailure) throw state.sendableFailure;
+      return state.unsendable.has(Number(chainId)) ? UNSENDABLE : null;
     },
   });
   const sent = [];
@@ -1212,6 +1221,8 @@ describe('{ device } answers (0012 APB-4b)', () => {
 
 // APB-4c: the sends.
 const CALL = { to: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', value: '0x0', data: `0x095ea7b3${'00'.repeat(32)}` };
+// network-registry.js's CHAIN_NOT_SENDABLE (freedom-browser #1665).
+const UNSENDABLE = "Freedom can't send on this chain: it supports only chains whose currency has 18 decimals. Nothing was sent.";
 // The core's prepared send for CALL: `sign.transaction`'s form, no nonce.
 const CORE_TX = Object.freeze({
   type: 0,
@@ -1402,6 +1413,49 @@ describe('sends through the relay (0012 APB-4c)', () => {
     expect(shown.view.fee).toEqual(FEE);
     expect(await env.decide(shown.handle, true, {})).toEqual({ ok: true });
     expect(await asked).toEqual({ result: SEND_HASH });
+    expect(paid.signed).toHaveLength(1);
+  });
+
+  // freedom-browser #1665 (Codex on #1667, A1): nothing is sent on a custom
+  // chain saved with currency decimals other than 18. The send is refused
+  // in main before the core prepares, prompts or signs anything, so a
+  // site's "Always allow" rule sends nothing either; reads on that chain,
+  // and sends on any other, go on as before.
+  test('a send on a chain Freedom sends nothing on is refused before the core is asked, a standing rule included', async () => {
+    const { env, paid } = sendSetup();
+    env.state.unsendable.add(777);
+    env.state.selected.set(1, 777);
+    const page = env.tab();
+    sending(env, sendAsk, (answer) => tokenSend(answer));
+    const refused = { error: { code: -32603, message: UNSENDABLE } };
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual(refused);
+    // With the site's rule on ("Always allow"): the same, with no prompt.
+    env.state.paused = false;
+    expect(await page.ask('eth_sendTransaction', [{ ...CALL, chainId: '0x309' }])).toEqual(refused);
+    expect(env.core.sent).toEqual([]);
+    expect(env.state.chainWaits).toBe(0);
+    expect(env.prompts()).toEqual([]);
+    expect(paid.signed).toEqual([]);
+    // A read on that chain still goes to the core.
+    env.core.script = async () => ({ result: '0x1' });
+    expect(await page.ask('eth_blockNumber', [])).toEqual({ result: '0x1' });
+    expect(env.core.sent.map((m) => m.params.method)).toEqual(['eth_blockNumber']);
+    // An onchain app pinned to that chain sends nothing from any window.
+    env.state.selected.set(1, 100);
+    const onchain = env.tab(`web3://${ONCHAIN}.eip155-777/`);
+    expect(await onchain.ask('eth_sendTransaction', [CALL])).toEqual(refused);
+    // A check that fails refuses too.
+    env.state.sendableFailure = new Error('unreadable');
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({
+      error: { code: -32603, message: "Freedom couldn't check this chain, so nothing was sent." },
+    });
+    env.state.sendableFailure = null;
+    expect(env.core.sent.map((m) => m.params.method)).toEqual(['eth_blockNumber']);
+    // On a chain Freedom sends on, the send is the core's, as before (in
+    // the tab in front now).
+    sending(env, sendAsk, (answer) => tokenSend(answer));
+    const { answer } = await approveSend(env, env.tab(`${KEY_B}/`));
+    expect(answer).toEqual({ result: SEND_HASH });
     expect(paid.signed).toHaveLength(1);
   });
 

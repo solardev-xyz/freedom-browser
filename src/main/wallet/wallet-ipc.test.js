@@ -61,7 +61,12 @@ jest.mock('./account-resolve', () => {
 });
 jest.mock('./rpc-manager', () => ({ retiredApiKeys: () => [] }));
 // No stored key; a redactor that can't list them fails closed (rpc-errors.js).
-jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => String(text) }));
+jest.mock('../networks/network-registry', () => ({
+  withoutApiKeys: (text) => String(text),
+  // Freedom sends on every chain but one a test names (freedom-browser #1665).
+  chainSendable: (chainId) => !globalThis.__unsendableChains?.has(Number(chainId)),
+  CHAIN_NOT_SENDABLE: "Freedom can't send on this chain: it supports only chains whose currency has 18 decimals. Nothing was sent.",
+}));
 jest.mock('./signers', () => ({ getSigner: jest.fn() }));
 jest.mock('./dapp-permissions', () => ({
   getPermission: jest.fn(() => null),
@@ -354,6 +359,35 @@ describe('signing handlers require a main-side confirmation', () => {
       const software = await handlers['wallet:confirm-signing']({}, 'wallet-send', 11, TX);
       expect(software.success).toBe(true);
       expect(software).not.toHaveProperty('cancellable');
+    });
+
+    // freedom-browser #1665 (Codex on #1667, A1): nothing is asked for a
+    // send on a custom chain saved with currency decimals other than 18: the
+    // wallet's own, a Safe's, a held payment's again or its replacement.
+    test('a send on a chain Freedom sends nothing on is refused before anything is asked', async () => {
+      globalThis.__unsendableChains = new Set([777]);
+      try {
+        const refused = {
+          success: false,
+          error: "Freedom can't send on this chain: it supports only chains whose currency has 18 decimals. Nothing was sent.",
+          code: 'SIGNING_NOT_CONFIRMED',
+        };
+        const confirm = jest.spyOn(mockWalletApprovals, 'confirm');
+        for (const [kind, payload] of [
+          ['wallet-send', { ...TX, chainId: 777 }],
+          ['safe-send', { tx: { to: TX.to, value: '0', data: '0x' }, chainId: 777 }],
+          ['intent-resend', { intentId: 'x', chainId: 777 }],
+          ['intent-replace', { intentId: 'x', ...TX, chainId: 777 }],
+        ]) {
+          expect(await handlers['wallet:confirm-signing']({}, kind, 0, payload)).toEqual(refused);
+        }
+        expect(confirm).not.toHaveBeenCalled();
+        expect(mockAccounts.asked).toEqual([]);
+        // Another chain: asked, as before.
+        expect((await handlers['wallet:confirm-signing']({}, 'wallet-send', null, TX)).success).toBe(true);
+      } finally {
+        delete globalThis.__unsendableChains;
+      }
     });
 
     // #1599: the chrome says which account it reviewed the send on; main

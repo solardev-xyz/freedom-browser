@@ -57,7 +57,7 @@ test('searches and lookups run in the worker', async () => {
   const getOnMain = jest.spyOn(catalog, 'getCatalogChain');
 
   await expect(host.searchChains('GNO')).resolves.toEqual([
-    { chainId: 100, name: 'Gnosis', currency: 'xDAI', isTestnet: false, rpcCount: 1 },
+    { chainId: 100, name: 'Gnosis', currency: 'xDAI', isTestnet: false, rpcCount: 1, decimals: 18, supported: true },
   ]);
   await expect(host.getCatalogChain('1')).resolves.toMatchObject({
     chainId: 1,

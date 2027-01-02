@@ -130,6 +130,12 @@ const mockGetToken = jest.fn();
 // its `assets` (freedom-core #763): Base's USDC and Gnosis's USDC.e, and
 // the two chains' native coins, unless a test says otherwise.
 const mockGetTokens = jest.fn();
+// Freedom pays on every chain but those a test names (freedom-browser #1665).
+const mockUnsendable = new Set();
+jest.mock('../networks/network-registry', () => ({
+  ...jest.requireActual('../networks/network-registry'),
+  chainSendable: (chainId) => !mockUnsendable.has(Number(chainId)),
+}));
 jest.mock('../token-registry', () => ({
   getToken: (key) => mockGetToken(key),
   getTokenKey: (chainId, address) => `${chainId}:${address.toLowerCase()}`,
@@ -316,6 +322,31 @@ describe('signAndQueueRetry — the core picks and signs the entry', () => {
     expect(corePayments()[0].params.authorization).toEqual({
       cap: { agent: false, attributable: true, assets: [...WALLET_ASSETS, ADDED] },
     });
+  });
+
+  // freedom-browser #1665 (Codex on #1667, A1): nothing is paid on a
+  // custom chain saved with currency decimals other than 18, as nothing is
+  // sent on one. Main's own check of the entry refuses it, before the core
+  // is asked, and a cap's assets leave that chain's tokens out.
+  test('a chain Freedom sends nothing on: its entry is refused and its tokens are no cap asset', async () => {
+    const { assertPayableAccept } = require('./sign-flow');
+    mockUnsendable.add(8453);
+    try {
+      expect(() => assertPayableAccept(baseAccept, 2)).toThrow(
+        "Freedom can't send on this chain: it supports only chains whose currency has 18 decimals. Nothing was sent."
+      );
+      expect(assertPayableAccept(gnosisAccept, 2)).toMatchObject({ chainId: 100 });
+      mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
+      mockCore.seedCap({ origin: ORIGIN, chainId: 100, asset: GNOSIS_USDCE, capAmount: '50000' });
+      await loadCaps();
+      await signAndQueueRetry(7, { detection: detectionFor(URL_, [gnosisAccept]), authorizedBy: 'cap' });
+      expect(corePayments()[0].params.authorization).toEqual({
+        cap: { agent: false, attributable: true, assets: [`100:${GNOSIS_USDCE}`] },
+      });
+      expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+    } finally {
+      mockUnsendable.clear();
+    }
   });
 
   test('a delisted first choice, a held second and a payable third: the core pays the third', async () => {

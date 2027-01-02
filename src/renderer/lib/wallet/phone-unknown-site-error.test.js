@@ -66,7 +66,12 @@ jest.mock('../../../main/wallet/rpc-manager', () => ({
   retiredApiKeys: () => [],
 }));
 // No stored key; a redactor that can't list them fails closed (rpc-errors.js).
-jest.mock('../../../main/networks/network-registry', () => ({ withoutApiKeys: (text) => String(text) }));
+jest.mock('../../../main/networks/network-registry', () => ({
+  withoutApiKeys: (text) => String(text),
+  // Freedom sends on every chain in these tests (freedom-browser #1665).
+  chainSendable: () => true,
+  assertChainSendable: () => {},
+}));
 jest.mock('../../../main/wallet/chains', () => ({
   getChain: () => null,
   getAllChains: () => [],

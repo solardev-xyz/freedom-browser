@@ -30,6 +30,9 @@ function loadNetworkIpc(options = {}) {
     restoreCustomChain: jest.fn(),
     // The running core answered its built-in chains (core-builtins.js).
     builtinsReady: jest.fn(async () => {}),
+    // Freedom sends on every chain unless a test says (freedom-browser #1665).
+    chainSendable: jest.fn(() => true),
+    nativeDecimalsOf: jest.fn(() => 18),
     validateRpcUrl: jest.fn((url) =>
       typeof url === 'string' && url.startsWith('https://') ? null : 'RPC URL must use https://'
     ),
@@ -246,44 +249,38 @@ describe('network-ipc', () => {
   });
 
   // Codex on freedom-browser #1663, D1: a chain and its native token are
-  // saved together or not at all. Decimals the registry wouldn't take, or
-  // no currency symbol, refuse the add before anything is saved; a token
-  // the registry then refuses (a failed save) puts the chain back as it
-  // was, the update of one added before included.
+  // saved together or not at all. A currency that doesn't have 18 decimals
+  // (freedom-browser #1665), or no currency symbol, refuses the add before
+  // anything is saved; a token the registry then refuses (a failed save)
+  // puts the chain back as it was, the update of one added before included.
   test('add-chain saves a chain only with its native token', async () => {
     const ctx = loadNetworkIpc();
     const chain = (decimals) => ({ chainId: 777, name: 'Odd Chain', nativeCurrency: { name: 'Odd Gas', symbol: 'ODD', decimals } });
-    for (const bad of [37, -1, 1.5, 'six']) {
-      await expect(ctx.ipcMain.invoke('networks:add-chain', chain(bad), ['https://rpc.odd.example'])).resolves.toEqual({
-        success: false,
-        error: 'Currency decimals must be a whole number from 0 to 36',
-      });
-    }
     await expect(ctx.ipcMain.invoke('networks:add-chain', { chainId: 777, name: 'No symbol' }, ['https://rpc.odd.example'])).resolves.toEqual({
       success: false,
       error: 'A chain needs its currency symbol',
     });
     expect(ctx.registry.addCustomChain).not.toHaveBeenCalled();
     expect(ctx.tokenRegistry.addCustomToken).not.toHaveBeenCalled();
-    // Read as the base read them (Codex on freedom-browser #1663, E1):
-    // none given is 18, an explicit null 0, "6" is 6. The chain is saved
-    // with the same number as its token.
-    for (const [given, decimals] of [[undefined, 18], [null, 0], ['6', 6]]) {
+    // None given is 18, and any value given is read as the base read it
+    // (Codex on freedom-browser #1663, E1): "18" is 18. The chain is saved
+    // with the same 18 as its token.
+    for (const given of [undefined, 18, '18']) {
       await ctx.ipcMain.invoke('networks:add-chain', chain(given), ['https://rpc.odd.example']);
-      expect(ctx.tokenRegistry.addCustomToken).toHaveBeenLastCalledWith(expect.objectContaining({ decimals }));
+      expect(ctx.tokenRegistry.addCustomToken).toHaveBeenLastCalledWith(expect.objectContaining({ decimals: 18 }));
       expect(ctx.registry.addCustomChain).toHaveBeenLastCalledWith(
-        expect.objectContaining({ nativeCurrency: { name: 'Odd Gas', symbol: 'ODD', decimals } }),
+        expect.objectContaining({ nativeCurrency: { name: 'Odd Gas', symbol: 'ODD', decimals: 18 } }),
         ['https://rpc.odd.example']
       );
     }
 
-    // Re-added with 36 after 6, the token's save failing: the chain is put back.
+    // Re-added with 18 after 6, the token's save failing: the chain is put back.
     const before = { chainId: 777, name: 'Odd Chain', nativeSymbol: 'ODD', nativeCurrency: { name: 'Odd Gas', symbol: 'ODD', decimals: 6 }, rpcUrls: [] };
     const failing = loadNetworkIpc({
       registry: { getCustomChain: jest.fn(() => before) },
       tokenRegistry: { addCustomToken: jest.fn(() => ({ success: false, error: 'Failed to save custom token' })) },
     });
-    await expect(failing.ipcMain.invoke('networks:add-chain', chain(36), ['https://rpc.odd.example'])).resolves.toEqual({
+    await expect(failing.ipcMain.invoke('networks:add-chain', chain(18), ['https://rpc.odd.example'])).resolves.toEqual({
       success: false,
       error: "The chain wasn't saved: its currency couldn't be added (Failed to save custom token)",
     });
@@ -291,12 +288,61 @@ describe('network-ipc', () => {
     expect(failing.chain.chainSettingsChanged).not.toHaveBeenCalled();
   });
 
-  test('add-chain registers the native token with catalog decimals', async () => {
+  // freedom-browser #1665: Freedom adds only chains whose currency has 18
+  // decimals, from the catalog, the manual form or a caller of the channel,
+  // and an update of a chain added before is refused the same way. An
+  // explicit null reads as 0, as #1663 read it, and is refused too. Nothing
+  // is saved, asked of the endpoint, or refreshed.
+  test('add-chain refuses a currency that does not have 18 decimals', async () => {
+    const ctx = loadNetworkIpc({ registry: { getCustomChain: jest.fn(() => ({ chainId: 777, name: 'Odd Chain', nativeSymbol: 'ODD', rpcUrls: [] })) } });
+    const chain = (decimals) => ({ chainId: 777, name: 'Odd Chain', nativeCurrency: { name: 'Odd Gas', symbol: 'ODD', decimals } });
+    for (const bad of [6, 0, 17, 19, 36, 37, -1, 1.5, '6', 'six', '', null, true, {}]) {
+      for (const options of [undefined, { entered: true }]) {
+        await expect(ctx.ipcMain.invoke('networks:add-chain', chain(bad), ['https://rpc.odd.example'], options)).resolves.toEqual({
+          success: false,
+          error: 'Freedom supports only chains whose currency has 18 decimals.',
+        });
+      }
+    }
+    expect(ctx.registry.addCustomChain).not.toHaveBeenCalled();
+    expect(ctx.registry.restoreCustomChain).not.toHaveBeenCalled();
+    expect(ctx.tokenRegistry.addCustomToken).not.toHaveBeenCalled();
+    expect(ctx.chain.checkEndpointChain).not.toHaveBeenCalled();
+    expect(ctx.chain.chainSettingsChanged).not.toHaveBeenCalled();
+    expect(ctx.send).not.toHaveBeenCalled();
+  });
+
+  // freedom-browser #1665 (Codex on #1667, A1): the Settings page says why
+  // nothing is sent on a custom chain saved with other currency decimals.
+  // Main marks it, as network-registry.js `chainSendable` decides; a
+  // built-in chain is never asked.
+  test('get-config marks a custom chain Freedom sends nothing on', async () => {
+    const ctx = loadNetworkIpc({
+      registry: {
+        getAllNetworks: jest.fn(() => ({
+          1: { name: 'Ethereum', builtin: true },
+          777: { name: 'SixNet', builtin: false, nativeCurrency: { symbol: 'SIX', decimals: 6 } },
+          778: { name: 'EightNet', builtin: false, nativeCurrency: { symbol: 'E', decimals: 18 } },
+        })),
+        chainSendable: jest.fn((cid) => String(cid) !== '777'),
+        nativeDecimalsOf: jest.fn(() => 6),
+      },
+    });
+    const answer = await ctx.ipcMain.invoke('networks:get-config');
+    expect(answer.networks).toEqual({
+      1: { name: 'Ethereum', builtin: true },
+      777: { name: 'SixNet', builtin: false, nativeCurrency: { symbol: 'SIX', decimals: 6 }, sendable: false, currencyDecimals: 6 },
+      778: { name: 'EightNet', builtin: false, nativeCurrency: { symbol: 'E', decimals: 18 } },
+    });
+    expect(ctx.registry.chainSendable.mock.calls.map(([cid]) => String(cid)).sort()).toEqual(['777', '778']);
+  });
+
+  test('add-chain registers the native token of a catalog chain', async () => {
     const ctx = loadNetworkIpc();
     const chain = {
       chainId: 777,
       name: 'Odd Chain',
-      nativeCurrency: { name: 'Odd Gas', symbol: 'ODD', decimals: 6 },
+      nativeCurrency: { name: 'Odd Gas', symbol: 'ODD', decimals: 18 },
     };
 
     const result = await ctx.ipcMain.invoke('networks:add-chain', chain, ['https://rpc.odd.example']);
@@ -311,7 +357,7 @@ describe('network-ipc', () => {
       address: null,
       symbol: 'ODD',
       name: 'Odd Gas',
-      decimals: 6,
+      decimals: 18,
     });
     expect(ctx.providerManager.clearProviderCache).toHaveBeenCalled();
     expect(ctx.ensResolver.invalidateCachedProvider).toHaveBeenCalled();

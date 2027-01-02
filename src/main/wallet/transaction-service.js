@@ -605,6 +605,17 @@ async function runGuarded(guard, effect) {
   }
 }
 
+/**
+ * Throws CHAIN_NOT_SENDABLE for a chain Freedom sends nothing on: a custom
+ * chain saved before with currency decimals other than 18 (freedom-browser
+ * #1665; network-registry.js `chainSendable`). Every send here checks it
+ * before anything is signed or sent again: a new one, a held one's bytes
+ * again, or a replacement.
+ */
+function assertChainSendable(chainId) {
+  require('../networks/network-registry').assertChainSendable(chainId);
+}
+
 async function commitNewIntent(params, signer, { context = {}, key = null, guardCommit = null, beforeSign = null } = {}) {
   const { to, value, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas, gasPrice, chainId } =
     params;
@@ -736,6 +747,7 @@ async function resendIntent(intentId, { hash, guardHandoff = null } = {}) {
     error.code = 'INTENT_UNKNOWN';
     throw error;
   }
+  assertChainSendable(intent.chainId);
   let handoff;
   const takeHandoff = () => store.handoff(intentId, hash);
   try {
@@ -899,6 +911,7 @@ async function replaceIntent(intentId, fees, signer) {
   const store = getIntentStore();
   await store.ready;
   const intent = await heldIntent(store, intentId);
+  assertChainSendable(intent.chainId);
   replacementFeesFor(intent.fields, fees);
 
   let committed = null;
@@ -975,6 +988,7 @@ async function replaceIntentWith(intentId, params, signer) {
   const store = getIntentStore();
   await store.ready;
   const intent = await heldIntent(store, intentId);
+  assertChainSendable(intent.chainId);
   const feesOf = (given) =>
     given?.gasPrice !== undefined && given?.gasPrice !== null
       ? { gasPrice: given.gasPrice }
@@ -1178,6 +1192,7 @@ async function signAndSendTransaction(
   signer,
   { intentKey = null, context = {}, onCommitted = null, guardCommit = null, freshOnly = false, beforeSign = null } = {}
 ) {
+  assertChainSendable(params?.chainId);
   if (typeof signer.sendTransaction === 'function') {
     onCommitted?.();
     return sendThroughDevice(params, signer, { beforeSign });

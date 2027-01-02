@@ -73,6 +73,11 @@ const mockState = {
 };
 
 // Every asset is in the wallet's token list (#1590).
+// Freedom pays on every chain in these tests (freedom-browser #1665).
+jest.mock('../networks/network-registry', () => ({
+  ...jest.requireActual('../networks/network-registry'),
+  chainSendable: () => true,
+}));
 jest.mock('../token-registry', () => ({
   getToken: () => ({ symbol: 'USDC', decimals: 6 }),
   getTokenKey: (chainId, address) => `${chainId}:${String(address).toLowerCase()}`,

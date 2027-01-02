@@ -243,7 +243,9 @@ function authorizationRunwaySeconds(payload) {
  * asset is no x402 asset, and is left out.
  */
 function walletAssets() {
-  return Object.keys(getTokens()).filter((key) => !key.endsWith(':native'));
+  // None on a chain Freedom pays nothing on (freedom-browser #1665).
+  const { chainSendable } = require('../networks/network-registry');
+  return Object.keys(getTokens()).filter((key) => !key.endsWith(':native') && chainSendable(key.split(':')[0]));
 }
 
 /**
@@ -264,6 +266,10 @@ function assertPayableAccept(accept, version) {
   if (version === 1) return null;
   const tuple = version === 2 ? tupleFromAccept(accept) : null;
   if (!tuple) throw new Error('Refusing to pay: unsupported payment network');
+  // Nothing is paid on a chain whose currency doesn't have 18 decimals
+  // (freedom-browser #1665), as nothing is sent on one.
+  const registry = require('../networks/network-registry');
+  if (!registry.chainSendable(tuple.chainId)) throw new Error(registry.CHAIN_NOT_SENDABLE);
   if (!getToken(getTokenKey(tuple.chainId, tuple.asset))) {
     throw new Error('Refusing to pay: this site asks for an asset Freedom does not recognise');
   }

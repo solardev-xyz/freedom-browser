@@ -82,6 +82,8 @@ function createHarness(options = {}) {
       const [whole, fraction = ''] = amount.split('.');
       return BigInt(`${whole}${fraction.padEnd(decimals, '0')}`);
     }),
+    // Freedom sends on every chain unless a test says (freedom-browser #1665).
+    chainSendable: jest.fn(options.chainSendable || (() => true)),
   };
   return {
     controller: new AgentWalletController(dependencies),
@@ -95,6 +97,43 @@ const ADDRESS = '0x1111111111111111111111111111111111111111';
 
 describe('AgentWalletController', () => {
   describe('direct transfers', () => {
+    // freedom-browser #1665 (Codex on #1667, A4): on a custom chain saved
+    // with currency decimals other than 18 the wallet has no native token,
+    // so an ERC-20 transfer's fee would read as a missing currency. The
+    // Agent hears why instead, before the asset's fee, balance or
+    // recipient is looked up, and nothing is asked or signed.
+    test('a transfer on a chain Freedom sends nothing on is refused first, with why', async () => {
+      const harness = createHarness({ chainSendable: (chainId) => Number(chainId) !== 777 });
+      harness.dependencies.getTokens.mockReturnValue({
+        '777:0xabc0000000000000000000000000000000000abc': {
+          chainId: 777,
+          address: '0xabc0000000000000000000000000000000000abc',
+          symbol: 'USDX',
+          name: 'USDX',
+          decimals: 6,
+        },
+      });
+      harness.dependencies.getAllBalances.mockResolvedValue({
+        '777:0xabc0000000000000000000000000000000000abc': { raw: '5000000', formatted: '5.0', decimals: 6 },
+      });
+      const approval = jest.fn(async () => 'approved');
+      for (const input of [
+        { recipient: '0x3333333333333333333333333333333333333333', amount: '1', asset: 'USDX' },
+        { recipient: '0x3333333333333333333333333333333333333333', amount: '1', asset: 'USDX', chainId: 777 },
+        // Its currency, which the wallet doesn't list: the same answer.
+        { recipient: '0x3333333333333333333333333333333333333333', amount: '1', asset: 'SIX', chainId: 777 },
+      ]) {
+        await expect(harness.controller.transfer(input, { requestApproval: approval })).rejects.toMatchObject({
+          code: ERROR_CODES.POLICY_DENIED,
+          message: "Freedom can't send on this chain: it supports only chains whose currency has 18 decimals. Nothing was sent.",
+        });
+      }
+      for (const dependency of ['estimateGas', 'getGasPrices', 'getAllBalances', 'resolveEnsAddress', 'getSigner', 'signAndRecord']) {
+        expect([dependency, harness.dependencies[dependency].mock.calls.length]).toEqual([dependency, 0]);
+      }
+      expect(approval).not.toHaveBeenCalled();
+    });
+
     test('holds one resolved ERC-20 transfer for approval and broadcasts that exact intent', async () => {
       const harness = createHarness();
       const approval = jest.fn(async () => 'approved');

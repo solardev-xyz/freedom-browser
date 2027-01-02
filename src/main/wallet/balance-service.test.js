@@ -102,8 +102,9 @@ test("persisted and cached balances follow the tokens' decimals now; a token gon
 });
 
 // A native balance is formatted with 18 decimals, fresh or persisted, as on
-// the base: a custom chain's other native decimals are freedom-browser
-// #1665 (Codex on freedom-browser #1663, rounds 2 and 3).
+// the base, whatever a native token entry says: Freedom supports no other
+// native decimals (freedom-browser #1665; Codex on freedom-browser #1663,
+// rounds 2 and 3).
 test('a native balance reads with 18 decimals, as every native amount in the wallet does', async () => {
   mockTokens['777:native'] = { chainId: 777, address: null, symbol: 'SIX', decimals: 6 };
   try {
