@@ -1,4 +1,4 @@
-import { startBalanceRefresh, loadCachedBalances, refreshBalances, forgetBalances, balancesKnown, onBalancesShown, onBalancesFailed, loadChainRegistry } from './balance-display.js';
+import { startBalanceRefresh, loadCachedBalances, refreshBalances, forgetBalances, balancesKnown, onBalancesShown, onBalancesFailed, onRegistryLoaded, loadChainRegistry } from './balance-display.js';
 import { walletState } from './wallet-state.js';
 
 beforeEach(() => jest.useFakeTimers());
@@ -234,6 +234,122 @@ describe('reads that fail, and the registry arriving last', () => {
     onBalancesShown(shown);
     await loadChainRegistry();
     expect(shown).toHaveBeenCalledTimes(1);
+  });
+
+  // freedom-core #784: a token's entry may change when the registry is read
+  // again (the core's built-in list taking a custom entry's place).
+  test('the tokens read again: the registry listeners hear it, with the new entries in place', async () => {
+    const tokens = { '1:native': { chainId: 1, address: null, symbol: 'ETH', decimals: 18 } };
+    global.window = {
+      networks: { getChains: jest.fn(async () => ({ success: true, chains: {} })) },
+      tokens: { getTokens: jest.fn(async () => ({ success: true, tokens })) },
+    };
+    const heard = [];
+    onRegistryLoaded(() => heard.push(walletState.registeredTokens));
+    await loadChainRegistry();
+    expect(heard).toEqual([tokens]);
+    // A refusal (no built-in list) changes nothing, and tells no one.
+    window.tokens.getTokens = jest.fn(async () => ({ success: false, error: 'no list' }));
+    await expect(loadChainRegistry()).resolves.toEqual({ ok: false, error: 'no list' });
+    expect(heard).toEqual([tokens]);
+  });
+
+  // Codex on freedom-browser #1663 (A2): two reads that cross never put an
+  // older snapshot back over a newer one.
+  test('an answer older than the snapshot installed changes nothing', async () => {
+    const six = { '1:0xusdc': { chainId: 1, address: '0xusdc', symbol: 'USDC', decimals: 6 } };
+    const eighteen = { '1:0xusdc': { chainId: 1, address: '0xusdc', symbol: 'USDC', decimals: 18 } };
+    global.window = {
+      networks: { getChains: jest.fn(async () => ({ success: true, chains: {} })) },
+      tokens: { getTokens: jest.fn(async () => ({ success: true, tokens: six, version: 1000 })) },
+    };
+    await loadChainRegistry();
+    expect(walletState.registeredTokens).toBe(six);
+    window.tokens.getTokens = jest.fn(async () => ({ success: true, tokens: eighteen, version: 999 }));
+    await loadChainRegistry();
+    expect(walletState.registeredTokens).toBe(six);
+  });
+
+  // Codex on freedom-browser #1663 (A7): a refusal is said, not shown as an
+  // empty or loading list; a later read hides it.
+  test("a refused registry says it's unavailable, and a later read takes that back", async () => {
+    const text = { textContent: '' };
+    const box = { classList: { hidden: true, add() { this.hidden = true; }, remove() { this.hidden = false; }, contains(c) { return c === 'hidden' && this.hidden; } } };
+    global.document = { getElementById: (id) => (id === 'balance-error' ? box : id === 'balance-error-text' ? text : null), hidden: false };
+    const { initBalanceDisplay } = await import('./balance-display.js');
+    initBalanceDisplay();
+    global.window = {
+      networks: { getChains: jest.fn(async () => ({ success: false, error: 'The identity core is too old' })) },
+      tokens: { getTokens: jest.fn(async () => ({ success: false, error: 'The identity core is too old' })) },
+    };
+    await loadChainRegistry();
+    expect(box.classList.contains('hidden')).toBe(false);
+    expect(text.textContent).toContain('unavailable: The identity core is too old');
+    window.networks.getChains = jest.fn(async () => ({ success: true, chains: {} }));
+    window.tokens.getTokens = jest.fn(async () => ({ success: true, tokens: {}, version: 2000 }));
+    await loadChainRegistry();
+    expect(box.classList.contains('hidden')).toBe(true);
+    initBalanceDisplay();
+  });
+
+  // Codex on freedom-browser #1663, B7: two registry reads answering in
+  // reverse. The older answer is dropped whole: the newer read's chains
+  // stay with its tokens, never the old chains beside the new tokens.
+  test('two registry reads answered in reverse: the older answer changes nothing, its chains included', async () => {
+    const pending = [];
+    const held = () => new Promise((resolve) => pending.push(resolve));
+    global.window = {
+      networks: { getChains: jest.fn(held) },
+      tokens: { getTokens: jest.fn(held) },
+    };
+    const oldChains = { 1: { name: 'Ethereum' }, 77: { name: 'Old custom' } };
+    const newChains = { 1: { name: 'Ethereum' } };
+    const oldTokens = { '1:0xusdc': { chainId: 1, address: '0xusdc', symbol: 'USDC', decimals: 18 } };
+    const newTokens = { '1:0xusdc': { chainId: 1, address: '0xusdc', symbol: 'USDC', decimals: 6 } };
+    const older = loadChainRegistry();
+    const newer = loadChainRegistry();
+    // [older chains, older tokens, newer chains, newer tokens]
+    expect(pending).toHaveLength(4);
+    pending[2]({ success: true, chains: newChains });
+    pending[3]({ success: true, tokens: newTokens, version: 3001 });
+    await expect(newer).resolves.toEqual({ ok: true, error: null });
+    pending[0]({ success: true, chains: oldChains });
+    pending[1]({ success: true, tokens: oldTokens, version: 3000 });
+    await expect(older).resolves.toMatchObject({ ok: false, stale: true });
+    expect(walletState.registeredChains).toBe(newChains);
+    expect(walletState.registeredTokens).toBe(newTokens);
+  });
+
+  // Codex on freedom-browser #1663, B7: a balance refresh says nothing of
+  // the registry: the registry's error stays until a registry read succeeds.
+  test('a balance refresh leaves the registry error up; only the registry read again clears it', async () => {
+    const text = { textContent: '' };
+    const box = { classList: { hidden: true, add() { this.hidden = true; }, remove() { this.hidden = false; }, contains(c) { return c === 'hidden' && this.hidden; } } };
+    global.document = { getElementById: (id) => (id === 'balance-error' ? box : id === 'balance-error-text' ? text : null), hidden: false };
+    const { initBalanceDisplay } = await import('./balance-display.js');
+    initBalanceDisplay();
+    global.window = {
+      networks: { getChains: jest.fn(async () => ({ success: false, error: 'The identity core is too old' })) },
+      tokens: { getTokens: jest.fn(async () => ({ success: false, error: 'The identity core is too old' })) },
+      wallet: { getBalances: jest.fn(async () => ({ success: false, error: 'offline' })), clearBalanceCache: jest.fn(async () => {}) },
+    };
+    walletState.fullAddresses = { wallet: '0xabc', swarm: null };
+    walletState.accountPending = false;
+    await loadChainRegistry();
+    expect(box.classList.contains('hidden')).toBe(false);
+    // A balance refresh, failed or not, hides nothing of it.
+    await refreshBalances(true);
+    expect(box.classList.contains('hidden')).toBe(false);
+    window.wallet.getBalances = jest.fn(async () => ({ success: true, balances: {} }));
+    await refreshBalances();
+    expect(box.classList.contains('hidden')).toBe(false);
+    expect(text.textContent).toContain('unavailable: The identity core is too old');
+    // The registry read again, successfully: gone.
+    window.networks.getChains = jest.fn(async () => ({ success: true, chains: {} }));
+    window.tokens.getTokens = jest.fn(async () => ({ success: true, tokens: {}, version: 4000 }));
+    await loadChainRegistry();
+    expect(box.classList.contains('hidden')).toBe(true);
+    initBalanceDisplay();
   });
 });
 

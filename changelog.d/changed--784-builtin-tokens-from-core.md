@@ -1,0 +1,3 @@
+- The wallet's built-in chains and tokens now come from the identity core, one list shared with the iPhone and Android apps ([freedom-core#784](https://github.com/solardev-xyz/freedom-core/issues/784))
+  - Gnosis Chain's Omnibridge USDC (`0xDDAf…7A83`, "USD//C on xDai") is now built in, beside USDC.e; a balance in it shows, and x402 sites can ask to be paid in it
+  - A token you added yourself at a built-in token's address, or a chain at a built-in chain's ID, no longer stands in for it: the built-in entry decides the amount. Your entry is kept

@@ -49,6 +49,9 @@ const ACCOUNTS = ['0x9858EfFD232B4033E47d90003D41EC34EcaEda94', '0x78839F6054d7e
 const ORIGIN = 'https://api.example';
 // Base USDC as sellers write it, checksummed: the core keys it in lowercase.
 const USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+// The token a cap edit names, as the activity pane sends it
+// (permission-manage.js; freedom-core #784).
+const CAP_TOKEN = { chainId: 8453, address: USDC, decimals: 6, symbol: 'USDC' };
 const CHAIN = 8453;
 const PRICE = '10000';
 const ENTRY = Object.freeze({
@@ -177,6 +180,18 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
     jest.doMock('../token-registry', () => ({
       getToken: () => ({ symbol: 'USDC', decimals: 6 }),
       getTokenKey: (c, a) => `${c}:${a}`,
+      // The wallet's token check (freedom-core #784), as token-registry.js
+      // answers it for this list: Base's USDC, at 6 decimals.
+      assetCurrent: (asset, { chainId, contract } = {}) =>
+        Boolean(asset) &&
+        asset.chainId === CHAIN &&
+        (chainId === undefined || Number(chainId) === CHAIN) &&
+        String(asset.address).toLowerCase() === USDC.toLowerCase() &&
+        (contract === undefined || String(contract).toLowerCase() === USDC.toLowerCase()) &&
+        asset.decimals === 6 &&
+        (asset.symbol === undefined || asset.symbol === 'USDC'),
+      assetChangedError: (message = "This token's details changed since it was reviewed, so nothing was approved. Review it again.") =>
+        Object.assign(new Error(message), { code: 'ASSET_CHANGED' }),
       // The wallet's tokens a cap's `assets` names (freedom-core #763).
       getTokens: () => ({ '8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': { symbol: 'USDC' }, '8453:native': { symbol: 'ETH' } }),
     }));
@@ -512,7 +527,7 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
     // that binds the new cap. Main refuses it unasked.
     const edit = await handlers['x402:update-permission'](
       { sender: chrome },
-      { origin: ORIGIN, chainId: CHAIN, asset: USDC, capAmount: '900000' }
+      { origin: ORIGIN, chainId: CHAIN, asset: USDC, capAmount: '900000', token: CAP_TOKEN }
     );
     expect(edit).toMatchObject({ success: false, code: 'forbidden' });
     expect(capInFile()).toMatchObject({ capAmount: '20000' });
@@ -537,8 +552,13 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
       await waitFor(() => caps.getPermission(ORIGIN, CHAIN, USDC)?.spentAmount === PRICE);
       calls.length = 0;
     }
+    // As the pane sends it: a new amount names the token its units were
+    // computed with (freedom-core #784).
     const update = (change) =>
-      handlers['x402:update-permission']({ sender: chrome }, { origin: ORIGIN, chainId: CHAIN, asset: USDC, ...change });
+      handlers['x402:update-permission'](
+        { sender: chrome },
+        { origin: ORIGIN, chainId: CHAIN, asset: USDC, ...change, ...(change.capAmount !== undefined ? { token: CAP_TOKEN } : {}) }
+      );
 
     test('a lower amount and a shorter window: written by the core, as the chrome, and the mirror follows', async () => {
       await capOf20000();

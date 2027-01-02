@@ -35,10 +35,11 @@
  *   writes still work.
  * - **(T4)** This step's modules on the previous release (0.22.0), which
  *   echoes no store: all four methods fail `requirement_unmet` in main;
- *   networks:get-config still answers the configuration, with `hasKey`
- *   null (unknown) on every keyed provider and the reason logged in main
- *   (coordinator decision G30); main's copy stays empty so the registry
- *   has no keyed endpoint, and nothing writes the file.
+ *   networks:get-config refuses, the release naming no `builtins.list`
+ *   (freedom-core #784), and with a valid list answers the configuration,
+ *   with `hasKey` null (unknown) on every keyed provider and the reason
+ *   logged in main (coordinator decision G30); main's copy stays empty so
+ *   the registry has no keyed endpoint, and nothing writes the file.
  *
  * Skipped without the binaries; FREEDOM_CORED_STORES_TEST=1 requires both
  * (npm run core:download, npm run core:download:previous). CI's e2e-desktop
@@ -231,9 +232,12 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
   /**
    * Main's modules over `client`, fresh, with electron's userData at `root`
    * (the Freedom root): rpc-manager attached to the client as core-process
-   * attaches it, and network-ipc's channels registered.
+   * attaches it, and network-ipc's channels registered. `running`: the
+   * client has started already, so no start of it is left for the
+   * built-in list's read (core-builtins.js reads it at each start): the
+   * test reads this start's list itself (`readBuiltins`) before asking.
    */
-  function loadMain(client) {
+  function loadMain(client, { running = false } = {}) {
     jest.resetModules();
     const ipcMain = createIpcMainMock();
     const chain = { chainSettingsChanged: jest.fn(), checkEndpointChain: jest.fn(async (id) => id) };
@@ -262,8 +266,14 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
     jest.spyOn(console, 'error').mockImplementation((...args) => errors.push(args));
     const rpc = require('./rpc-manager');
     require('../networks/network-ipc').registerNetworkConfigIpc();
+    // The built-in chains, read at the core's start as core-process.js
+    // attaches them (freedom-core #784), before the keys are.
+    const builtins = require('../networks/core-builtins');
+    if (!running) builtins.attachCore(client);
     rpc.attachCore(client);
     return {
+      // The running core's list, as its start's read would have taken it.
+      readBuiltins: async () => builtins.adopt(await client.request(builtins.METHOD, {}, { caller: 'shell' })),
       rpc,
       ipcMain,
       chain,
@@ -355,7 +365,8 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
       expect(reference.store.readRpcApiKeys()).toEqual(stored);
       expect(reference.manager.hasApiKey('alchemy')).toBe(true);
 
-      main = loadMain(core);
+      main = loadMain(core, { running: true });
+      await expect(main.readBuiltins()).resolves.toBe(true);
       await asMain(async () => {
         await main.rpc.refreshKeys();
         expect(main.rpc.hasApiKey('alchemy')).toBe(true);
@@ -569,7 +580,15 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
         expect(main.rpc.hasApiKey('alchemy')).toBe(false);
         expect(keyedUrls()).toEqual([]);
         expect(main.registry.getEndpoints(1, 'rpc').some((url) => url.includes(KEY))).toBe(false);
-        // G30: the configuration still loads, with presence unknown.
+        // This release names no `builtins.list`: the chains aren't
+        // configured, and the settings page is told why (freedom-core #784).
+        const unsupported = await config();
+        expect(unsupported).toEqual({ success: false, error: expect.stringContaining('too old') });
+        // G30, with a valid list (as a core that has one gives it): the
+        // configuration loads, with presence unknown.
+        const builtins = require('../networks/core-builtins');
+        builtins._reset();
+        require('../../../test/helpers/core-builtins').useCoreBuiltins();
         const answer = await config();
         expect(answer).toMatchObject({ success: true });
         expect(answer.networks).toHaveProperty('1');

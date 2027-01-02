@@ -380,15 +380,22 @@ class ChainConfig {
     this.processes.set(core.gen, core);
     // A new process: no endpoint's answer carries over.
     this.checks?.reset();
-    core.checked = this.checks?.settled(this.syncChecks(), STARTUP_CHECKS_MS);
     core.initialized = this.initialize(core);
   }
 
   /** Configures, then sends each Myotis chain's readiness: true once both
-   * succeed. The first snapshot waits for the endpoints' checks, up to
-   * STARTUP_CHECKS_MS. */
+   * succeed. The first snapshot waits for this start's built-in chains
+   * (builtinsGate), whose endpoints the checks then start on, and for those
+   * checks, up to STARTUP_CHECKS_MS. Without a valid list nothing is sent. */
   initialize(core) {
     return this.run(core, async () => {
+      // A start whose list failed (core-builtins.js logs why) configures
+      // nothing: every request waits on this, and fails.
+      const gate = this.builtinsGate(core);
+      if (gate && !(await gate.then(() => true, () => false))) return false;
+      if (core.checked === undefined) {
+        core.checked = this.checks?.settled(this.syncChecks(), STARTUP_CHECKS_MS) ?? null;
+      }
       if (core.checked) await core.checked;
       await this.sendConfigure(core);
       if (this.core !== core) return false;
@@ -450,9 +457,15 @@ class ChainConfig {
   async configure() {
     const core = this.core;
     if (!core) return;
-    this.syncChecks();
     try {
-      await this.run(core, () => this.sendConfigure(core));
+      await this.run(core, async () => {
+        // The endpoints are synced only past the gate: a start without a
+        // valid list has no chain set to check.
+        const gate = this.builtinsGate(core);
+        if (gate) await gate;
+        this.syncChecks();
+        await this.sendConfigure(core);
+      });
     } catch (err) {
       core.owed.configure = true;
       throw err;
@@ -486,6 +499,21 @@ class ChainConfig {
     return result;
   }
 
+  /**
+   * The one gate every chain snapshot, endpoint sync and availability change
+   * goes through: `core`'s start of the core has answered a valid list of
+   * built-in chains (the registry's `builtinsReadyFor`, core-builtins.js),
+   * and `core` is still the current one. A promise that rejects otherwise,
+   * or null for a registry with no gate (tests).
+   */
+  builtinsGate(core) {
+    const readyFor = this.sources.registry.builtinsReadyFor;
+    if (!readyFor) return null;
+    return readyFor(core.gen).then(() => {
+      if (this.core !== core) throw Object.assign(new Error('The core restarted'), { code: 'core_unavailable' });
+    });
+  }
+
   sendControl(core, method, params) {
     return this.client.requestTo(
       core.gen,
@@ -497,6 +525,8 @@ class ChainConfig {
   }
 
   async sendConfigure(core) {
+    const gate = this.builtinsGate(core);
+    if (gate) await gate;
     let result;
     try {
       // Built as it is sent, with the registry and the checks of that
@@ -524,6 +554,8 @@ class ChainConfig {
    * router sampled live (deviation `myotis-readiness`), sampled as it is
    * sent. */
   async sendAvailability(core) {
+    const gate = this.builtinsGate(core);
+    if (gate) await gate;
     const { myotis } = this.sources;
     for (const chainId of myotis.NETWORKS?.keys() ?? []) {
       const ready = myotis.isReady(chainId) === true;

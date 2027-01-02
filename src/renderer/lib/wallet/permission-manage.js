@@ -296,6 +296,14 @@ export function initPermissionManage() {
   x402PermsBack?.addEventListener('click', closeX402Perms);
   x402PermsRevokeAll?.addEventListener('click', handleX402RevokeAll);
   registerScreenHider(() => closeX402Perms());
+  // A new token snapshot in main (token-registry.js, freedom-core #784):
+  // the caps shown were formatted, and their fields would be read, with
+  // the decimals before. The list is read again, for this visit, and no
+  // field keeps what was typed (Codex on freedom-browser #1663, B5).
+  window.addEventListener?.('tokens:changed', () => {
+    if (!x402PermsKey) return;
+    void refreshX402PermissionViews(x402VisitOf(x402PermsKey));
+  });
 }
 
 /**
@@ -1815,7 +1823,7 @@ function buildX402PermBlock(perm, asset, chain) {
   block.appendChild(buildUsageBar(perm, decimals, symbol));
   block.appendChild(buildExpiryLine(perm));
   block.appendChild(buildEditDivider());
-  block.appendChild(buildCapField(perm, decimals, symbol));
+  block.appendChild(buildCapField(perm, decimals, symbol, asset));
   block.appendChild(buildWindowField(perm));
   block.appendChild(buildCapEditNote());
   return block;
@@ -1900,7 +1908,12 @@ function buildEditDivider() {
   return div;
 }
 
-function buildCapField(perm, decimals, symbol) {
+// `asset`: the token the field's amounts are in, as the list read it. A new
+// cap names it (chain, address, decimals, symbol), and main lowers the cap
+// only while that is still the wallet's token: one computed with decimals
+// that changed since is refused, and the list read again (freedom-core
+// #784; Codex on freedom-browser #1663, B5).
+function buildCapField(perm, decimals, symbol, asset = {}) {
   const capField = document.createElement('div');
   capField.className = 'x402-perm-field';
   const capLabel = document.createElement('label');
@@ -1932,7 +1945,10 @@ function buildCapField(perm, decimals, symbol) {
       setX402PermsError(NARROW_ONLY);
       return;
     }
-    await saveX402Patch(perm, { capAmount: result.capAmount });
+    await saveX402Patch(perm, {
+      capAmount: result.capAmount,
+      token: { chainId: asset.chainId ?? perm.chainId, address: asset.address ?? perm.asset, decimals, symbol },
+    });
   });
   const suffix = document.createElement('span');
   suffix.className = 'x402-perm-input-suffix';

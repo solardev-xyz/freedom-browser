@@ -1,5 +1,11 @@
 jest.mock('../networks/chain-data', () => ({ request: jest.fn() }));
-jest.mock('../token-registry', () => ({ getTokens: () => ({ '1:native': { chainId: 1, address: null, symbol: 'ETH', decimals: 18 } }) }));
+const mockTokens = { '1:native': { chainId: 1, address: null, symbol: 'ETH', decimals: 18 } };
+const mockTokenListeners = [];
+jest.mock('../token-registry', () => ({
+  getTokens: () => mockTokens,
+  getToken: (key) => mockTokens[key] ?? null,
+  onTokensChanged: (fn) => mockTokenListeners.push(fn),
+}));
 jest.mock('../networks/network-registry', () => ({ isChainAvailable: () => true }));
 jest.mock('./balance-cache', () => ({ getBalancesFromCache: jest.fn(), setCachedBalances: jest.fn(), clearCache: jest.fn() }));
 const chainData = require('../networks/chain-data');
@@ -55,4 +61,65 @@ test('different addresses remain independent and subsequent refresh can run', as
   balances.clearBalanceCache('0xabc');
   await balances.getAllBalances('0xabc');
   expect(chainData.request).toHaveBeenCalledTimes(3);
+});
+
+// freedom-core #784: a read before the wallet's tokens changed (x402's,
+// say) is never served once they have, nor cached if it answers after.
+test("the wallet's tokens changing drops the cache, and a read on its way isn't cached", async () => {
+  const replies = [];
+  chainData.request.mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
+  const before = balances.getAllBalances('0xabc');
+  mockTokenListeners.forEach((fn) => fn(2));
+  replies[0]({ result: '0x1' });
+  await before;
+  expect(cache.setCachedBalances).not.toHaveBeenCalled();
+  const after = balances.getAllBalances('0xabc');
+  expect(chainData.request).toHaveBeenCalledTimes(2);
+  replies[1]({ result: '0x2' });
+  await expect(after).resolves.toMatchObject({ '1:native': { raw: '2' } });
+});
+
+// Codex on freedom-browser #1663 (A5): a persisted balance read with other
+// decimals than the token has now never shows, nor feeds MAX, as it was.
+test("persisted and cached balances follow the tokens' decimals now; a token gone leaves its balance out", async () => {
+  mockTokens['1:0xusdc'] = { chainId: 1, address: '0xusdc', symbol: 'USDC', decimals: 6 };
+  try {
+    cache.getBalancesFromCache.mockReturnValue({
+      lastUpdated: 'then',
+      '1:0xusdc': { raw: '1000000', formatted: '0.000000000001', symbol: 'USDC', decimals: 18 },
+      '1:native': { raw: '1', formatted: '0.000000000000000001', symbol: 'ETH', decimals: 18 },
+      '1:0xgone': { raw: '5', formatted: '5', symbol: 'GONE', decimals: 0 },
+    });
+    const { balances: shown, fromCache } = await balances.getBalancesWithCache('0xabc', false);
+    expect(fromCache).toBe(true);
+    expect(shown['1:0xusdc']).toEqual({ raw: '1000000', formatted: '1.0', symbol: 'USDC', decimals: 6 });
+    expect(shown['1:native'].formatted).toBe('0.000000000000000001');
+    expect(shown).not.toHaveProperty('1:0xgone');
+    expect(shown.lastUpdated).toBe('then');
+  } finally {
+    delete mockTokens['1:0xusdc'];
+  }
+});
+
+// A native balance is formatted with 18 decimals, fresh or persisted, as on
+// the base: a custom chain's other native decimals are freedom-browser
+// #1665 (Codex on freedom-browser #1663, rounds 2 and 3).
+test('a native balance reads with 18 decimals, as every native amount in the wallet does', async () => {
+  mockTokens['777:native'] = { chainId: 777, address: null, symbol: 'SIX', decimals: 6 };
+  try {
+    chainData.request.mockImplementation(async (chainId) => ({ result: chainId === 777 ? '0xde0b6b3a7640000' : '0x0' }));
+    const fresh = await balances.getAllBalances('0xabc');
+    expect(fresh['777:native']).toMatchObject({ raw: '1000000000000000000', formatted: '1.0', symbol: 'SIX' });
+
+    balances.clearBalanceCache();
+    cache.getBalancesFromCache.mockReturnValue({
+      lastUpdated: 'then',
+      '777:native': { raw: '1000000000000000000', formatted: 'stale', symbol: 'SIX', decimals: 18 },
+    });
+    const { balances: shown } = await balances.getBalancesWithCache('0xabc', false);
+    expect(shown['777:native']).toMatchObject({ raw: '1000000000000000000', formatted: '1.0' });
+  } finally {
+    delete mockTokens['777:native'];
+    chainData.request.mockReset();
+  }
 });

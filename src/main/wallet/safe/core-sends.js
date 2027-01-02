@@ -444,17 +444,27 @@ async function prepare(safeIndex, request) {
  * `{ approved: true, token, expiresAt }`, or `{ approved: false, error, code }`
  * as the document answers a refusal.
  *
+ * `assetCheck(payload)`: the caller's check of the SafeTx the core built
+ * (`payload`, main's own record of the send), which throws to ask and mint
+ * nothing (wallet-ipc.js: the token the amount's units were computed from
+ * is still the wallet's and is the one the SafeTx moves, freedom-core
+ * #784). Run once the core has built it, right before the prompt and while
+ * it is up (wallet-approvals.js `confirm`), and last in `mint`, right
+ * before the core's `approval.issue`.
+ *
  * @param {{ sender: object, safeIndex: number, request: { tx: object, chainId: number },
- *   approvals: object }} options
+ *   approvals: object, assetCheck?: (payload: object) => void }} options
  */
-async function confirmWalletSend({ sender, safeIndex, request, approvals }) {
+async function confirmWalletSend({ sender, safeIndex, request, approvals, assetCheck = () => {} }) {
   const payload = await prepare(safeIndex, request);
+  const current = () => assetCheck(payload);
+  current();
   // The Safe and its owners each one account, as the core reads them,
   // before the approval is asked (Codex's eighth look at #1566).
   await safeAccounts.checkRecord(safeIndex);
   const outcome = await approvals.confirm(
-    { sender, kind: signing().KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false },
-    () => mint(safeIndex, payload)
+    { sender, kind: signing().KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false, current },
+    () => mint(safeIndex, payload, current)
   );
   return outcome.approved
     ? { approved: true, token: outcome.token, expiresAt: outcome.expiresAt }
@@ -465,11 +475,14 @@ async function confirmWalletSend({ sender, safeIndex, request, approvals }) {
  * The user's decision recorded (PR 6), then the token minted for `payload`
  * and held. A mint that fails drops the record: no token, no approval.
  */
-async function mint(safeIndex, payload) {
+async function mint(safeIndex, payload, current = () => {}) {
   await approvalRecords.decided(safeIndex, payload);
   const { KINDS, issueConfirmation } = signing();
   let minted;
   try {
+    // The caller's last check, after the await above, with none before the
+    // core's `approval.issue` (wallet-ipc.js: the amount's token).
+    current();
     minted = await issueConfirmation(KINDS.SAFE_SEND, safeIndex, payload);
   } catch (err) {
     await approvalRecords.dropped(safeIndex, payload.safeTxHash, 'mint_failed');

@@ -39,10 +39,12 @@
  *     core's (`approval.revoke`).
  *
  *   x402:update-permission({origin, chainId, asset, capAmount?,
- *     windowSeconds?}) — lowers an allowance's amount or shortens its
- *     window, through the core's narrowing (`x402.update`, cored 0.19.0).
- *     Widening one needs the core's decision, a payment's token that binds
- *     the new cap (X402-2): anything not strictly narrower is refused.
+ *     windowSeconds?, token?}) — lowers an allowance's amount or shortens
+ *     its window, through the core's narrowing (`x402.update`, cored
+ *     0.19.0). Widening one needs the core's decision, a payment's token
+ *     that binds the new cap (X402-2): anything not strictly narrower is
+ *     refused. A new amount names the token its units were computed with
+ *     (`token`), refused unless that is the wallet's now (freedom-core #784).
  *
  * Auto-pay (active cap covers the charge) doesn't go through these —
  * the detector calls signAndQueueRetry directly. See sign-flow.js.
@@ -326,7 +328,31 @@ function grantOf(grant) {
  * @param {object} sender the chrome webContents asking
  * @param {{ webContentsId: number, detectionId: string, acceptIndex?: number, grant?: object }} payload
  */
-function paymentApprovalRequest(sender, payload = {}) {
+function paymentApprovalRequest(sender, payload = {}, { asset } = {}) {
+  return paymentApproval(sender, payload, { asset }).request;
+}
+
+/**
+ * The token an x402 entry is paid in (`tuple`, main's reading of its own
+ * record's entry: chain and contract) is still `asset`, the one the card
+ * computed its figures and the allowance's atomic cap with (chain,
+ * address, decimals, symbol), in the wallet's snapshot now; or the
+ * `ASSET_CHANGED` refusal is thrown (freedom-core #784). A V1 entry, which
+ * takes no allowance, has no token of the list to name (`tuple` null).
+ */
+function assertPaymentAsset(tuple, asset) {
+  if (!tuple) return;
+  const { assetCurrent, assetChangedError } = require('../token-registry');
+  if (!assetCurrent(asset, { chainId: tuple.chainId, contract: tuple.asset })) throw assetChangedError();
+}
+
+/**
+ * `paymentApprovalRequest`'s request, with `assetCheck`: the same check of
+ * the card's token against main's own entry, to run again right before the
+ * prompt is shown, while it is up and right before its token is minted
+ * (wallet-approvals.js `confirm`; Codex on freedom-browser #1663, B1).
+ */
+function paymentApproval(sender, payload = {}, { asset } = {}) {
   const detectionId = payload?.detectionId;
   const { awaiting, record, stored } = approvalRecord(payload?.webContentsId, detectionId);
   // Refused as `x402:approve` refuses them, with its codes: the card hands
@@ -351,17 +377,28 @@ function paymentApprovalRequest(sender, payload = {}) {
   // (none is, on a V1 entry).
   const version = record.requirements?.x402Version;
   const tuple = assertPayableAccept(accept, version);
+  // The token the card computed its figures with, and the allowance's
+  // atomic cap (`asset`: chain, address, decimals), is the wallet's for
+  // this entry now, or nothing is asked (freedom-core #784).
+  const assetCheck = () => assertPaymentAsset(tuple, asset);
+  assetCheck();
   const grant = grantOf(payload.grant);
   if (grant) assertValidGrant(grant, tuple, version);
   return {
-    webContentsId: record.webContentsId,
-    detectionId,
-    url: record.url,
-    acceptIndex,
-    accept,
-    grant,
+    request: {
+      webContentsId: record.webContentsId,
+      detectionId,
+      url: record.url,
+      acceptIndex,
+      accept,
+      grant,
+    },
+    assetCheck,
   };
 }
+
+const CAP_ASSET_CHANGED =
+  "This token's details changed since the cap was shown, so the cap was not changed. Check it again.";
 
 /**
  * The account the identity core has active, and its address, from one
@@ -881,8 +918,20 @@ function registerX402Ipc() {
   // token that binds the new cap, which replaces main's `x402-cap-update`
   // token. A change that isn't strictly narrower is refused here, unasked,
   // and by the core (`forbidden`), with nothing written.
-  ipcMain.handle(IPC.X402_UPDATE_PERMISSION, async (_event, { origin, chainId, asset, capAmount, windowSeconds } = {}) => {
+  //
+  // A new amount names the token the editor computed its atomic units with
+  // (`token`: chain, address, decimals, symbol): main narrows only while
+  // that is the wallet's token at the cap's own chain and asset, checked
+  // right before the core is asked, or refuses with ASSET_CHANGED and the
+  // pane reads the caps again (freedom-core #784; Codex on
+  // freedom-browser #1663, B5). A shorter window carries no amount.
+  ipcMain.handle(IPC.X402_UPDATE_PERMISSION, async (_event, { origin, chainId, asset, capAmount, windowSeconds, token } = {}) => {
     try {
+      if (capAmount !== undefined) {
+        const { assetCurrent, assetChangedError } = require('../token-registry');
+        const contract = typeof asset === 'string' ? asset : '';
+        if (!assetCurrent(token, { chainId, contract })) throw assetChangedError(CAP_ASSET_CHANGED);
+      }
       const reply = await narrowPermission(origin, chainId, asset, { capAmount, windowSeconds });
       return reply?.saved === false ? { success: true, saved: false } : { success: true };
     } catch (err) {
@@ -893,6 +942,7 @@ function registerX402Ipc() {
 
 module.exports = {
   registerX402Ipc,
+  paymentApproval,
   paymentApprovalRequest,
   CAP_EDIT_REFUSED,
 };

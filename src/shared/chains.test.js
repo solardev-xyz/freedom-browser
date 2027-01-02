@@ -1,65 +1,82 @@
+const fs = require('fs');
+const path = require('path');
 const chains = require('./chains.json');
 const tokens = require('./tokens.json');
+const { CORE_BUILTINS } = require('../../test/helpers/core-builtins');
 
 // Shape-of-the-shipped-data tests for chains.json + tokens.json.
 //
-// The network-registry unit tests mock these files via in-memory fixtures
-// (see src/main/networks/network-registry.test.js), so they don't notice
-// when a real builtin entry regresses. These tests cover the actual files
-// that ship with the app.
+// The built-in chains and tokens are the identity core's (freedom-core
+// design 0005, "Built-in chains and tokens"; networks/core-builtins.js):
+// their IDs, names, addresses, symbols and decimals come from the core.
+// These two files hold only what is desktop's own for them, and these
+// tests keep it that way. The registries' unit tests use in-memory
+// fixtures; these cover the files that ship.
 
-describe('chains.json (builtin chains)', () => {
-  test.each(['1', '100', '8453'])('chain %s is builtin with the required fields', (cid) => {
-    const c = chains[cid];
-    expect(c).toBeTruthy();
-    expect(c.chainId).toBe(Number(cid));
-    expect(c.builtin).toBe(true);
-    expect(typeof c.name).toBe('string');
-    expect(typeof c.nativeSymbol).toBe('string');
-    expect(typeof c.blockExplorer).toBe('string');
-    expect(c.verification?.primary).toEqual(expect.any(String));
+const coreChainIds = CORE_BUILTINS.chains.map((chain) => String(chain.chain_id));
+const coreTokenKeys = [
+  ...CORE_BUILTINS.chains.map((chain) => `${chain.chain_id}:native`),
+  ...CORE_BUILTINS.tokens.map((token) => `${token.chain_id}:${token.address.toLowerCase()}`),
+];
+const lowerKey = (key) => {
+  const colon = key.indexOf(':');
+  return `${key.slice(0, colon)}:${key.slice(colon + 1).toLowerCase()}`;
+};
+
+describe("chains.json (desktop's settings for the core's chains)", () => {
+  test('one entry for each of the core’s chains, and no other', () => {
+    expect(Object.keys(chains).sort()).toEqual([...coreChainIds].sort());
   });
 
-  test('chainIdHex matches chainId', () => {
+  test.each(coreChainIds)('chain %s has a logo and a routing policy', (cid) => {
+    const c = chains[cid];
+    expect(typeof c.logo).toBe('string');
+    expect(typeof c.shortName).toBe('string');
+    expect(c.verification?.primary).toEqual(expect.any(String));
+    expect(fs.existsSync(path.join(__dirname, '..', 'renderer', 'assets', 'chains', c.logo))).toBe(true);
+  });
+
+  test('no entry holds what the core owns', () => {
     for (const c of Object.values(chains)) {
-      if (!c.chainIdHex) continue;
-      expect(parseInt(c.chainIdHex, 16)).toBe(c.chainId);
+      for (const field of ['chainId', 'chainIdHex', 'name', 'nativeSymbol', 'nativeCurrency', 'blockExplorer', 'builtin']) {
+        expect(c).not.toHaveProperty(field);
+      }
     }
   });
 });
 
-describe('tokens.json (builtin tokens)', () => {
-  // x402 v1 ships USDC on Base / Ethereum mainnet. These entries are
-  // the asset allowlist the payment interstitial will trust; a
-  // regression here is a security regression.
-  test.each([
-    [1, '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'],
-    [8453, '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'],
-  ])('USDC on chain %s is builtin with 6 decimals', (chainId, address) => {
-    const t = tokens[`${chainId}:${address}`];
-    expect(t).toBeTruthy();
-    expect(t.symbol).toBe('USDC');
-    expect(t.decimals).toBe(6);
-    expect(t.chainId).toBe(chainId);
-    expect(t.address).toBe(address);
-    expect(t.builtin).toBe(true);
+describe("tokens.json (desktop's extras for the core's tokens)", () => {
+  test('every key is one of the core’s tokens', () => {
+    for (const key of Object.keys(tokens)) {
+      expect(coreTokenKeys).toContain(lowerKey(key));
+    }
   });
 
-  test('Base has a native token entry', () => {
-    expect(tokens['8453:native']).toMatchObject({ chainId: 8453, symbol: 'ETH', decimals: 18 });
+  test('no key twice, in any case', () => {
+    const keys = Object.keys(tokens).map(lowerKey);
+    expect(new Set(keys).size).toBe(keys.length);
   });
 
-  // Bridged USDC.e on Gnosis is a separate asset (different symbol +
-  // contract from native USDC on Eth/Base). Carried in the allowlist
-  // for x402 multi-accept quotes — merchants commonly offer Base USDC
-  // + Gnosis USDC.e as alternates.
-  test('USDC.e on Gnosis is builtin with 6 decimals', () => {
-    const key = '100:0x2a22f9c3b484c3629090feed35f17ff8f88f76f0';
-    const t = tokens[key];
-    expect(t).toBeTruthy();
-    expect(t.symbol).toBe('USDC.e');
-    expect(t.decimals).toBe(6);
-    expect(t.chainId).toBe(100);
-    expect(t.builtin).toBe(true);
+  test('each holds only a logo that ships, and a swap link', () => {
+    for (const extras of Object.values(tokens)) {
+      expect(Object.keys(extras).every((field) => ['logo', 'swapUrl'].includes(field))).toBe(true);
+      if (extras.logo) {
+        expect(fs.existsSync(path.join(__dirname, '..', 'renderer', 'assets', 'tokens', extras.logo))).toBe(true);
+      }
+    }
   });
+
+  test('xBZZ keeps its swap link', () => {
+    expect(tokens['100:0xdBF3Ea6F5beE45c02255B2c26a16F300502F68da'].swapUrl).toBe(
+      'ens://cowswap.eth/#/100/swap/xDAI/BZZ'
+    );
+  });
+});
+
+// Codex on freedom-core #788: desktop's own Swarm contracts name the same
+// BZZ as the core's list.
+test("wallet/chains.js's BZZ contract is the core's xBZZ", () => {
+  const { CHAIN_METADATA } = require('../main/wallet/chains');
+  const xbzz = CORE_BUILTINS.tokens.find((token) => token.chain_id === 100 && token.symbol === 'xBZZ');
+  expect(CHAIN_METADATA[100].contracts.bzzToken).toBe(xbzz.address);
 });

@@ -43,6 +43,7 @@ afterEach(() => {
 /** `relative` loaded fresh against the temp profile, its logger mocked. */
 function load(relative, extraMocks = {}) {
   return loadMainModule(require.resolve(relative), {
+    coreBuiltins: true,
     userDataDir,
     extraMocks: { [require.resolve('./logger')]: () => logger, ...extraMocks },
   }).mod;

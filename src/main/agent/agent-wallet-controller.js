@@ -263,6 +263,10 @@ class AgentWalletController {
         ? 'Verified name resolution'
         : 'Unverified name resolution — check the address carefully'
       : '';
+    // The token the amount's units were computed from, still the wallet's
+    // after the fee and balance reads, or nothing is asked (freedom-core
+    // #784: the core's list can take a token's place meanwhile).
+    this.#assertAssetCurrent(token);
     const decision = normalizeDecision(
       await context.requestApproval({
         action: 'wallet_transfer',
@@ -313,14 +317,25 @@ class AgentWalletController {
       );
     }
     await this.#assertTransferBalance(wallet.address, token, atomicAmount, maxFee);
-    const result = await this.signAndRecord(tx, signer, {
-      kind: KINDS.WALLET_SEND,
-      origin: 'freedom-agent',
-      asset: token.address,
-      amount: atomicAmount.toString(),
-      toAddress: recipient.address,
-      metadata: { source: 'agent', assetSymbol: token.symbol },
-    });
+    // And again right before signing: a change while the approval was up
+    // sends nothing, and the Agent asks afresh. Then last at the signer's
+    // call itself (`beforeSign`, either one: a raw signature or a phone's
+    // send), after the address and nonce lookups, with no await between
+    // (Codex on freedom-browser #1663, B3).
+    this.#assertAssetCurrent(token);
+    const result = await this.signAndRecord(
+      tx,
+      signer,
+      {
+        kind: KINDS.WALLET_SEND,
+        origin: 'freedom-agent',
+        asset: token.address,
+        amount: atomicAmount.toString(),
+        toAddress: recipient.address,
+        metadata: { source: 'agent', assetSymbol: token.symbol },
+      },
+      { beforeSign: () => this.#assertAssetCurrent(token) }
+    );
     return {
       wallet: {
         action: 'broadcast',
@@ -332,6 +347,23 @@ class AgentWalletController {
         asset: token.symbol,
       },
     };
+  }
+
+  // The token `token` an amount's units were computed from, as the wallet
+  // has it now (its chain, contract, decimals and the symbol the approval
+  // shows), or the Agent is told to ask again: nothing is approved or sent
+  // for a token whose details changed.
+  #assertAssetCurrent(token) {
+    const now = this.getTokens()[tokenKey(token)];
+    const sameAddress = String(now?.address ?? '').toLowerCase() === String(token.address ?? '').toLowerCase();
+    if (now && sameAddress && now.chainId === token.chainId && now.decimals === token.decimals && now.symbol === token.symbol) {
+      return;
+    }
+    throw new AutomationError(
+      ERROR_CODES.CAPABILITY_UNAVAILABLE,
+      `${token.symbol}'s details changed in the wallet, so nothing was approved or sent. Ask again to review the transfer with its details now.`,
+      { retryable: true }
+    );
   }
 
   // The account a transfer signs as, as the identity core answers it

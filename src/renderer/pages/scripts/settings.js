@@ -3381,10 +3381,21 @@ freedomAPI.onSettingsUpdated?.((settings) => {
           : `<div class="rpc-block" style="border-top: none"><p class="rpc-hint">${emptyHint}</p></div>`
       }</div>`;
 
+    // A custom chain saved before the wallet took only 0 to 36 currency
+    // decimals (freedom-browser #1663), with more: its currency isn't in
+    // the wallet, so it can't be sent. Said, with what to do: correct a
+    // wrong count by adding the chain again, or keep it for its history,
+    // which goes with it (F2).
+    const currencyDecimals = Number(config.networks[cid]?.nativeCurrency?.decimals);
+    const decimalsNotice =
+      isCustom && Number.isInteger(currencyDecimals) && currencyDecimals > 36
+        ? `<p class="rpc-status error" data-chain-decimals-notice style="margin-bottom: 16px">Its currency is saved with ${esc(String(currencyDecimals))} decimals, more than the wallet takes (0 to 36), so the wallet can't send it. If that number is wrong, remove this chain and add it again with the right one. If it's right, keep the chain to keep its payment history.</p>`
+        : '';
     view.innerHTML = `
       <button type="button" class="back-link" data-action="back">‹ Networks</button>
       <h2 class="section-title">${esc(chainName(cid))}</h2>
       <p class="row-help" style="margin-bottom: 16px">chain ${esc(cid)}${isCustom ? ' · custom chain' : ''}</p>
+      ${decimalsNotice}
 
       <p class="row-help" style="margin-bottom: 4px">
         Freedom routes wallet, transaction, and compatible dapp requests
@@ -3889,8 +3900,10 @@ freedomAPI.onSettingsUpdated?.((settings) => {
         failManual('RPC URL is required');
         return;
       }
-      if (!Number.isInteger(decimals) || decimals < 0) {
-        failManual('Currency decimals must be a non-negative whole number', 'man-decimals');
+      // The range the wallet's tokens take (token-registry.js): main
+      // refuses a chain whose native token it couldn't add.
+      if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) {
+        failManual('Currency decimals must be a whole number from 0 to 36', 'man-decimals');
         return;
       }
       await submitAddChain(

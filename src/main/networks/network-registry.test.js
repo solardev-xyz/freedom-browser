@@ -40,6 +40,7 @@ jest.mock('../wallet/rpc-manager', () => ({
 }));
 
 const registry = require('./network-registry');
+const coreBuiltins = require('./core-builtins');
 
 // --- fixtures ---------------------------------------------------------
 const CHAINS = {
@@ -69,9 +70,32 @@ const SOURCES = {
   },
 };
 
-function setFiles({ chains = CHAINS, sources = SOURCES, custom, userConfig, apiKeys, settings } = {}) {
+// The built-in chains are the core's (core-builtins.js): a fixture's ID,
+// name and native symbol go in the core's answer, and the rest, desktop's
+// own settings, in chains.json.
+function coreAnswer(chains) {
+  return {
+    chains: Object.values(chains).map((c) => ({
+      chain_id: c.chainId,
+      name: c.name,
+      native: { symbol: c.nativeSymbol, name: c.nativeSymbol, decimals: 18 },
+      explorer: `https://explorer-${c.chainId}.example`,
+    })),
+    tokens: [],
+  };
+}
+
+function ownSettings(chains) {
+  return Object.fromEntries(
+    Object.entries(chains).map(([cid, { chainId: _id, name: _name, nativeSymbol: _symbol, ...rest }]) => [cid, rest])
+  );
+}
+
+function setFiles({ chains = CHAINS, sources = SOURCES, custom, userConfig, apiKeys, settings, core } = {}) {
   for (const k of Object.keys(mockFiles)) delete mockFiles[k];
-  mockFiles['chains.json'] = JSON.stringify(chains);
+  mockFiles['chains.json'] = JSON.stringify(ownSettings(chains));
+  coreBuiltins._reset();
+  if (core !== null) coreBuiltins.adopt(core ?? coreAnswer(chains));
   mockFiles['endpoint-sources.json'] = JSON.stringify(sources);
   if (custom !== undefined) mockFiles['custom-chains.json'] = JSON.stringify(custom);
   if (userConfig !== undefined) mockFiles['network-config.json'] = JSON.stringify(userConfig);
@@ -155,6 +179,149 @@ describe('getNetwork / getAllNetworks', () => {
       order: ['myotis', 'direct', 'quorum'],
       preferVerified: false,
     });
+  });
+});
+
+describe("the built-in chains are the core's (freedom-core #784)", () => {
+  test("a built-in chain is the core's, with desktop's settings for it", () => {
+    expect(registry.getNetwork(100)).toMatchObject({
+      chainId: 100,
+      chainIdHex: '0x64',
+      name: 'Gnosis',
+      nativeSymbol: 'xDAI',
+      nativeCurrency: { name: 'xDAI', symbol: 'xDAI', decimals: 18 },
+      blockExplorer: 'https://explorer-100.example',
+      verification: { primary: 'quorum' },
+      quorum: { k: 3, m: 2 },
+      builtin: true,
+    });
+  });
+
+  test("the core's facts win over chains.json's", () => {
+    setFiles();
+    mockFiles['chains.json'] = JSON.stringify({
+      ...ownSettings(CHAINS),
+      '1': { ...ownSettings(CHAINS)['1'], name: 'Not Ethereum', nativeSymbol: 'NOPE', blockExplorer: 'https://x.example' },
+    });
+    registry.invalidate();
+    expect(registry.getNetwork(1)).toMatchObject({
+      name: 'Ethereum',
+      nativeSymbol: 'ETH',
+      blockExplorer: 'https://explorer-1.example',
+      verification: { primary: 'colibri' },
+    });
+  });
+
+  test("chains.json makes no chain built in; a core chain it doesn't name gets the defaults", () => {
+    setFiles({
+      // chains.json has settings for 137, which the core doesn't list...
+      chains: { ...CHAINS, '137': { chainId: 137, name: 'Polygon', nativeSymbol: 'POL', verification: { primary: 'quorum' } } },
+      // ...and none for 8453, which it does.
+      core: coreAnswer({ ...CHAINS, '8453': { chainId: 8453, name: 'Base', nativeSymbol: 'ETH' } }),
+    });
+    expect(Object.keys(registry.getAllNetworks()).sort()).toEqual(['1', '100', '8453']);
+    expect(registry.getNetwork(137)).toBeNull();
+    expect(registry.getNetwork(8453)).toMatchObject({ name: 'Base', builtin: true, verification: { primary: 'direct' } });
+  });
+
+  test("without the core's list no chain is listed, the user's included, and none is added or removed", () => {
+    setFiles({ core: null, custom: { '777': { chainId: 777, name: 'CustomNet' } } });
+    expect(registry.getAllNetworks()).toEqual({});
+    expect(registry.getNetwork(777)).toBeNull();
+    const refused = {
+      success: false,
+      error: "Freedom can't change its chains until it has read its built-in chains from the identity core",
+    };
+    expect(registry.addCustomChain({ chainId: 100, name: 'Mine' })).toEqual(refused);
+    expect(registry.removeCustomChain(777)).toEqual(refused);
+    expect(mockWriteFileAtomicSync).not.toHaveBeenCalled();
+    // The list comes: the built-in chains and the user's, the cache dropped.
+    coreBuiltins.adopt(coreAnswer(CHAINS));
+    expect(Object.keys(registry.getAllNetworks()).sort()).toEqual(['1', '100', '777']);
+    expect(registry.getNetwork(1)).toMatchObject({ name: 'Ethereum', builtin: true });
+  });
+
+  test('a built-in chain is refused as a custom chain once the list is read', () => {
+    expect(registry.addCustomChain({ chainId: 100, name: 'Mine' })).toEqual({
+      success: false,
+      error: 'That chain ID is built in already',
+    });
+  });
+
+  test("a custom record under a built-in chain's ID stays on disk, and the built-in chain wins", () => {
+    const record = { chainId: 100, name: 'My Gnosis', nativeSymbol: 'MINE', rpcUrls: ['https://mine.example'] };
+    setFiles({ custom: { '100': record, '777': { chainId: 777, name: 'CustomNet' } } });
+    expect(registry.getNetwork(100)).toMatchObject({
+      name: 'Gnosis',
+      nativeSymbol: 'xDAI',
+      verification: { primary: 'quorum' },
+      builtin: true,
+    });
+    // Its RPCs aren't Gnosis's either: the record isn't in effect.
+    expect(registry.getEndpoints(100, 'rpc')).not.toContain('https://mine.example');
+    // Nor can it be removed: it is left as it is, in the file.
+    expect(registry.removeCustomChain(100)).toEqual({ success: false, error: 'Cannot remove a built-in chain' });
+    expect(registry.addCustomChain({ chainId: 4242, name: 'Mine' })).toMatchObject({ success: true });
+    const written = JSON.parse(mockFiles['custom-chains.json']);
+    expect(written['100']).toEqual(record);
+    expect(Object.keys(written).sort()).toEqual(['100', '4242', '777']);
+  });
+
+  // Codex on freedom-browser #1663, D1: an add whose native token couldn't
+  // be registered puts the chain back as it was (network-ipc.js).
+  test('a custom chain is read back as stored, and put back after a failed add', () => {
+    const record = { chainId: 780, name: 'Mine', nativeSymbol: 'SIX', nativeCurrency: { name: 'Six', symbol: 'SIX', decimals: 6 }, rpcUrls: [] };
+    setFiles({ custom: { '780': record } });
+    const before = registry.getCustomChain(780);
+    expect(before).toEqual(record);
+    expect(registry.getCustomChain(781)).toBeNull();
+    registry.addCustomChain({ ...record, nativeCurrency: { ...record.nativeCurrency, decimals: 36 } });
+    registry.addCustomChain({ chainId: 781, name: 'New', nativeSymbol: 'NEW' });
+    registry.restoreCustomChain(780, before);
+    registry.restoreCustomChain(781, null);
+    const written = JSON.parse(mockFiles['custom-chains.json']);
+    expect(written).toEqual({ '780': record });
+    expect(registry.getNetwork(780)).toMatchObject({ nativeCurrency: { decimals: 6 } });
+  });
+
+  // Codex on freedom-browser #1663 (A6).
+  test("a saved override sets only a network's policy: never its ID, name, currency or explorer", () => {
+    setFiles({
+      userConfig: {
+        networks: {
+          '100': { chainId: 1, name: 'Evil', nativeSymbol: 'ALT', nativeCurrency: { symbol: 'ALT', decimals: 4 }, blockExplorer: 'https://evil.example', quorum: { k: 5 } },
+        },
+      },
+    });
+    expect(registry.getNetwork(100)).toMatchObject({
+      chainId: 100,
+      name: 'Gnosis',
+      nativeSymbol: 'xDAI',
+      nativeCurrency: { symbol: 'xDAI', decimals: 18 },
+      blockExplorer: 'https://explorer-100.example',
+      quorum: { k: 5, m: 2 },
+    });
+  });
+
+  test("a custom record whose key isn't its own chain ID is left out, and kept in the file", () => {
+    const custom = {
+      '777': { chainId: 778, name: 'Alias' },
+      '779': { chainId: '779x', name: 'Bad' },
+      '780': { chainId: 780, name: 'Mine' },
+    };
+    setFiles({ custom });
+    expect(Object.keys(registry.getAllNetworks()).sort()).toEqual(['1', '100', '780']);
+    expect(registry.addCustomChain({ chainId: 781, name: 'More' })).toMatchObject({ success: true });
+    const written = JSON.parse(mockFiles['custom-chains.json']);
+    expect(written['777']).toEqual(custom['777']);
+    expect(written['779']).toEqual(custom['779']);
+  });
+
+  test('builtinsReady answers as main holds the list, without a core to read from', async () => {
+    setFiles({ core: null });
+    await expect(registry.builtinsReady()).rejects.toMatchObject({ code: 'builtins_unavailable' });
+    coreBuiltins.adopt(coreAnswer(CHAINS));
+    await expect(registry.builtinsReady()).resolves.toBeUndefined();
   });
 });
 

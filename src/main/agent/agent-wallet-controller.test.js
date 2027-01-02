@@ -136,7 +136,9 @@ describe('AgentWalletController', () => {
           asset: '0x9C58BAcC331c9aa871AFD802DB6379a98e80CEdb',
           amount: '10000000000000000',
           toAddress: '0x3333333333333333333333333333333333333333',
-        })
+        }),
+        // The token's last check, at the signer's call (freedom-core #784).
+        { beforeSign: expect.any(Function) }
       );
       expect(result).toEqual({
         wallet: {
@@ -148,6 +150,97 @@ describe('AgentWalletController', () => {
           amount: '0.01',
           asset: 'GNO',
         },
+      });
+    });
+
+    // Codex on freedom-browser #1663 (A1): a custom Gnosis USDC of 18
+    // decimals replaced by the core's 6 while the Agent reads the balances,
+    // or while its approval is up: nothing is approved or signed for the
+    // units computed with 18.
+    describe("a token's decimals changing during the transfer (freedom-core #784)", () => {
+      const USDC = '0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83';
+      const key = `100:${USDC.toLowerCase()}`;
+      function withUsdc() {
+        const harness = createHarness();
+        const tokens = {
+          '100:native': { chainId: 100, address: null, symbol: 'xDAI', name: 'xDAI', decimals: 18 },
+          [key]: { chainId: 100, address: USDC, symbol: 'USDC', name: 'Mine', decimals: 18 },
+        };
+        harness.dependencies.getTokens.mockImplementation(() => tokens);
+        harness.dependencies.getAllBalances.mockImplementation(async () => ({
+          '100:native': { raw: '1000000000000000000', formatted: '1.0', decimals: 18 },
+          [key]: { raw: '5000000000000000000000', formatted: '5000.0', decimals: 18 },
+        }));
+        const becomeSix = () => {
+          tokens[key] = { chainId: 100, address: USDC, symbol: 'USDC', name: 'USD//C on xDai', decimals: 6, builtin: true };
+        };
+        return { harness, becomeSix };
+      }
+
+      test('during the balance read: no approval is asked', async () => {
+        const { harness, becomeSix } = withUsdc();
+        const balances = harness.dependencies.getAllBalances.getMockImplementation();
+        harness.dependencies.getAllBalances.mockImplementationOnce(async (...args) => {
+          becomeSix();
+          return balances(...args);
+        });
+        const approval = jest.fn(async () => 'approved');
+        await expect(
+          harness.controller.transfer({ recipient: ADDRESS, amount: '1', asset: 'USDC', chainId: 100 }, { requestApproval: approval })
+        ).rejects.toMatchObject({ code: ERROR_CODES.CAPABILITY_UNAVAILABLE, message: expect.stringContaining('details changed') });
+        expect(approval).not.toHaveBeenCalled();
+        expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
+      });
+
+      // Codex on freedom-browser #1663, B3: the change after the approval,
+      // while the signing path reads the account's address or its nonce.
+      // The check at the signer's call itself (`beforeSign`, which
+      // transaction-service.js runs right before `signTransaction` or a
+      // phone's `sendTransaction`, after those lookups: its own tests)
+      // refuses: the signer gets nothing.
+      test('during the signing path\'s lookups: nothing reaches the signer', async () => {
+        const { harness, becomeSix } = withUsdc();
+        const device = { signTransaction: jest.fn(async () => '0xsigned') };
+        harness.dependencies.signAndRecord.mockImplementationOnce(async (_tx, _signer, _context, { beforeSign }) => {
+          // The lookup, during which the core's list takes the token's place.
+          await Promise.resolve();
+          becomeSix();
+          beforeSign();
+          return { hash: await device.signTransaction() };
+        });
+        const approval = jest.fn(async () => 'approved');
+        await expect(
+          harness.controller.transfer({ recipient: ADDRESS, amount: '1', asset: 'USDC', chainId: 100 }, { requestApproval: approval })
+        ).rejects.toMatchObject({ code: ERROR_CODES.CAPABILITY_UNAVAILABLE, message: expect.stringContaining('details changed') });
+        expect(approval).toHaveBeenCalledTimes(1);
+        expect(device.signTransaction).not.toHaveBeenCalled();
+      });
+
+      // The symbol the approval showed is part of the token too.
+      test('a symbol changed while the approval is up: nothing is signed', async () => {
+        const { harness } = withUsdc();
+        const tokens = harness.dependencies.getTokens();
+        const approval = jest.fn(async () => {
+          tokens[key] = { ...tokens[key], symbol: 'USDC.x' };
+          return 'approved';
+        });
+        await expect(
+          harness.controller.transfer({ recipient: ADDRESS, amount: '1', asset: 'USDC', chainId: 100 }, { requestApproval: approval })
+        ).rejects.toMatchObject({ code: ERROR_CODES.CAPABILITY_UNAVAILABLE });
+        expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
+      });
+
+      test('while the approval is up: nothing is signed', async () => {
+        const { harness, becomeSix } = withUsdc();
+        const approval = jest.fn(async () => {
+          becomeSix();
+          return 'approved';
+        });
+        await expect(
+          harness.controller.transfer({ recipient: ADDRESS, amount: '1', asset: 'USDC', chainId: 100 }, { requestApproval: approval })
+        ).rejects.toMatchObject({ code: ERROR_CODES.CAPABILITY_UNAVAILABLE });
+        expect(approval).toHaveBeenCalledTimes(1);
+        expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
       });
     });
 
@@ -369,7 +462,8 @@ describe('AgentWalletController', () => {
           asset: null,
           amount: '250000000000000000',
           toAddress: '0x3333333333333333333333333333333333333333',
-        })
+        }),
+        { beforeSign: expect.any(Function) }
       );
       expect(harness.dependencies.getAllBalances).toHaveBeenCalledTimes(2);
       expect(result.wallet).toMatchObject({ amount: '0.25', asset: 'xDAI' });

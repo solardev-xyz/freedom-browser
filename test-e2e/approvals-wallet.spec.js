@@ -35,12 +35,16 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
   const windowId = await chromeWindowId(electronApp);
   const docPage = await approvalsPage(electronApp);
   const account = (await win.evaluate(() => window.wallet.getDerivedWallets())).wallets[0].address;
-  const ask = (id, kind, index, payload) =>
+  // A wallet send names the token its amount is in (freedom-core #784):
+  // main asks only while that is the wallet's, and the asset the send moves.
+  // These sends move Gnosis Chain's native xDAI.
+  const XDAI = { chainId: 100, address: null, decimals: 18, symbol: 'xDAI' };
+  const ask = (id, kind, index, payload, options = kind === 'wallet-send' ? { asset: XDAI } : undefined) =>
     win.evaluate(
-      ({ id: key, kind: k, index: i, payload: p }) => {
+      ({ id: key, kind: k, index: i, payload: p, options: o }) => {
         window.__asked = window.__asked || {};
         window.__asked[key] = { pending: true };
-        window.wallet.confirmSigning(k, i, p).then(
+        (o === undefined ? window.wallet.confirmSigning(k, i, p) : window.wallet.confirmSigning(k, i, p, o)).then(
           (r) => {
             window.__asked[key] = r;
           },
@@ -50,7 +54,7 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
         );
         return true;
       },
-      { id, kind, index, payload }
+      { id, kind, index, payload, options }
     );
   const answer = (id) => win.evaluate((key) => (window.__asked || {})[key] || null, id);
   const requestsSeen = async () => (await approvalsTrace(electronApp)).filter((e) => e.kind === 'request' || e.kind === 'request-refused').length;
@@ -474,7 +478,9 @@ test('a 402 paid from the panel: main\'s view, the chrome refused, the panel\'s 
             accept,
             tuple: { chainId: 8453, asset: accept.asset.toLowerCase(), amount: accept.amount },
             balanceKey: `8453:${accept.asset.toLowerCase()}`,
-            asset: { symbol: 'USDC', decimals: 6 },
+            // The token main's own handler names (the core's Base USDC), in
+            // full: main checks it against its entry (freedom-core #784).
+            asset: { chainId: 8453, address: accept.asset, symbol: 'USDC', name: 'USD Coin', decimals: 6 },
             balance: '9000000',
             fundable: true,
             autoPay: { kind: 'none' },

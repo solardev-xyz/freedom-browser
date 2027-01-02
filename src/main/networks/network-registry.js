@@ -7,9 +7,14 @@ const log = require('../logger');
 const { writeFileAtomicSync } = require('../lib/atomic-file');
 const { parseJsonText } = require('../lib/json-text');
 const { migrateLegacyConfig, isFormerBuiltinCopy } = require('./migration');
+const coreBuiltins = require('./core-builtins');
 
 // The unified source of chain + endpoint configuration. Three layers:
-//   - builtin    — ships in src/shared/ (chains.json, endpoint-sources.json)
+//   - builtin    — the identity core's built-in chains (core-builtins.js:
+//                  their IDs, names, native currencies and explorers), each
+//                  with desktop's own settings for it from src/shared/
+//                  chains.json (logo, short name, routing policy), and the
+//                  endpoint sources in src/shared/endpoint-sources.json
 //   - user       — per-app customization (custom-chains.json, network-config.json)
 //   - secrets    — API keys, the identity core's (main's copy in
 //                  wallet/rpc-manager.js), used to resolve keyed sources
@@ -349,13 +354,61 @@ function resolveUserConfig(builtinSources) {
   return migrated; // use it in-memory regardless of write success
 }
 
+// What network-config.json's per-network overrides may set: the routing
+// policy the settings page edits (updateNetwork) and the legacy migration
+// writes (migration.js), nothing that decides a chain's identity.
+const OVERRIDABLE = Object.freeze(['verification', 'access', 'quorum', 'zkProof']);
+
+function policyOverride(override) {
+  if (!override || typeof override !== 'object') return {};
+  const out = {};
+  for (const field of OVERRIDABLE) {
+    if (Object.hasOwn(override, field)) out[field] = override[field];
+  }
+  return out;
+}
+
+// Whether a custom-chains.json record is its own key's chain: a chain ID
+// that is one, written as its key.
+function ownChainRecord(cid, chain) {
+  const chainId = Number(chain?.chainId);
+  return Number.isSafeInteger(chainId) && chainId > 0 && String(chainId) === cid;
+}
+
+// The built-in chains: the core's list, each with desktop's own settings
+// for it (chains.json, by chain ID), the core's facts winning. A chain the
+// core doesn't list isn't built in, whatever chains.json says of it; one
+// chains.json says nothing of has no settings beyond the defaults.
+function coreNetworks() {
+  const own = readJson(builtinPath('chains.json'), {});
+  const out = {};
+  for (const [cid, chain] of Object.entries(coreBuiltins.chains())) {
+    const settings = own && typeof own[cid] === 'object' ? own[cid] : {};
+    out[cid] = { ...settings, ...chain };
+  }
+  return out;
+}
+
 // Merge the layers into the queryable registry. Cached until invalidate().
 function load() {
   if (cache) return cache;
 
-  const builtinNetworks = readJson(builtinPath('chains.json'), {});
+  const builtinNetworks = coreNetworks();
   const builtinSources = readJson(builtinPath('endpoint-sources.json'), {});
-  const customChains = readJson(userDataPath('custom-chains.json'), {});
+  // The user's chains: none until main holds the core's list, so no record
+  // of theirs stands in for a built-in chain meanwhile, and none under a
+  // built-in chain's ID, which takes precedence (freedom-core #784). Such a
+  // record stays in custom-chains.json as it is.
+  // A record whose key isn't its own chain ID (an alias of another chain)
+  // is left out too, and kept in the file.
+  const storedChains = readJson(userDataPath('custom-chains.json'), {});
+  const customChains = {};
+  if (coreBuiltins.hasList() && storedChains && typeof storedChains === 'object') {
+    for (const [cid, chain] of Object.entries(storedChains)) {
+      if (Object.hasOwn(builtinNetworks, cid) || !ownChainRecord(cid, chain)) continue;
+      customChains[cid] = chain;
+    }
+  }
   const userConfig = resolveUserConfig(builtinSources);
   // Main's copy of the RPC API keys, which the identity core keeps (design
   // 0013, PRF-6(e)): no file. Required here, as rpc-manager requires this
@@ -370,7 +423,10 @@ function load() {
   // block still resolves to a usable strategy rather than undefined.
   const networks = {};
   for (const [cid, net] of Object.entries({ ...builtinNetworks, ...customChains })) {
-    const override = userConfig.networks?.[cid] || {};
+    // Only a network's policy is the user's to override (OVERRIDABLE): a
+    // saved ID, name, currency or explorer never replaces the core's, or a
+    // custom chain's own (freedom-core #784). The file keeps it as it is.
+    const override = policyOverride(userConfig.networks?.[cid]);
     const verification = { primary: 'direct', ...net.verification, ...override.verification };
     // A network-config.json written by the previous settings UI contains only
     // `verification.primary`. Without this compatibility bridge, mainnet's new
@@ -439,6 +495,26 @@ function load() {
 function invalidate() {
   cache = null;
 }
+
+// The core's built-in chains changed (a start's list that differs).
+coreBuiltins.onChange(invalidate);
+
+// Resolves once the running core has answered a valid list of built-in
+// chains, and rejects with the reason when it can't (core-builtins.js):
+// nothing is configured from this registry, or added to it, before.
+function builtinsReady() {
+  return coreBuiltins.ready();
+}
+
+// The gate the core's chain data and naming send every snapshot, endpoint
+// sync and availability change through: the start of the core with client
+// generation `gen` has answered a valid list (core-builtins.js readyFor).
+function builtinsReadyFor(gen) {
+  return coreBuiltins.readyFor(gen);
+}
+
+// What a change to the user's chains answers while main has no list.
+const NO_BUILTINS = "Freedom can't change its chains until it has read its built-in chains from the identity core";
 
 // A chain is "custom" when it came from custom-chains.json; every other
 // chain is builtin. The flag lets the wallet and settings UI decide what
@@ -716,6 +792,7 @@ function resetEndpointSourceCoverage(id, chainId) {
 // its definition. A chainId that collides with a builtin chain is
 // rejected — builtin chains are customized via updateNetwork.
 function addCustomChain(def, rpcUrls = []) {
+  if (!coreBuiltins.hasList()) return { success: false, error: NO_BUILTINS };
   const { networks, customChainIds } = load();
   const chainId = Number(def?.chainId);
   if (!Number.isInteger(chainId) || chainId <= 0) {
@@ -735,11 +812,31 @@ function addCustomChain(def, rpcUrls = []) {
   return { success: true, chainId: cid };
 }
 
+/** The user-defined chain `chainId` as custom-chains.json holds it, or null. */
+function getCustomChain(chainId) {
+  const stored = readCustomChains()[String(chainId)];
+  return stored && typeof stored === 'object' ? JSON.parse(JSON.stringify(stored)) : null;
+}
+
+/**
+ * Put back the user-defined chain `chainId` as it was before an add
+ * (`previous`, from getCustomChain; null: there was none): an add whose
+ * native token couldn't be registered leaves no trace (network-ipc.js).
+ */
+function restoreCustomChain(chainId, previous) {
+  const cid = String(chainId);
+  const customChains = readCustomChains();
+  if (previous) customChains[cid] = previous;
+  else delete customChains[cid];
+  writeCustomChains(customChains);
+}
+
 // Remove a user-defined chain. Its catalogue RPCs are part of the
 // definition and go with it; this also drops the chain's network
 // override and any hand-added endpoint source that covered only this
 // chain (a multi-chain source is left intact).
 function removeCustomChain(chainId) {
+  if (!coreBuiltins.hasList()) return { success: false, error: NO_BUILTINS };
   const { networks, customChainIds } = load();
   const cid = String(chainId);
   if (networks[cid] && !customChainIds.has(cid)) {
@@ -789,6 +886,10 @@ module.exports = {
   restoreEndpointSource,
   resetEndpointSourceCoverage,
   addCustomChain,
+  getCustomChain,
+  restoreCustomChain,
   removeCustomChain,
   invalidate,
+  builtinsReady,
+  builtinsReadyFor,
 };

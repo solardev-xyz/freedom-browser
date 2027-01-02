@@ -1520,7 +1520,7 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(2);
     expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
     await ctx.elements['x402-approval-approve'].fire('click');
-    expect(ctx.wallet.confirmSigning).toHaveBeenCalledWith('x402-payment', null, expect.any(Object), { expectAccount: A });
+    expect(ctx.wallet.confirmSigning).toHaveBeenCalledWith('x402-payment', null, expect.any(Object), expect.objectContaining({ expectAccount: A }));
   });
 
   test('unlocked, but a newer card replaced it while it was read again: the newer card is left as it is', async () => {
@@ -1548,7 +1548,7 @@ describe('dapp-x402 approval card lifecycle', () => {
     await settleAll();
     expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/det-b');
     await ctx.elements['x402-approval-approve'].fire('click');
-    expect(ctx.wallet.confirmSigning).toHaveBeenLastCalledWith('x402-payment', null, expect.objectContaining({ detectionId: 'det-b' }), { expectAccount: B });
+    expect(ctx.wallet.confirmSigning).toHaveBeenLastCalledWith('x402-payment', null, expect.objectContaining({ detectionId: 'det-b' }), expect.objectContaining({ expectAccount: B }));
   });
 
   test.each([
@@ -1700,7 +1700,7 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
     await ctx.elements['x402-approval-approve'].fire('click');
     await settleAll();
-    expect(ctx.wallet.confirmSigning).toHaveBeenLastCalledWith('x402-payment', null, expect.any(Object), { expectAccount: B });
+    expect(ctx.wallet.confirmSigning).toHaveBeenLastCalledWith('x402-payment', null, expect.any(Object), expect.objectContaining({ expectAccount: B }));
     expect(asked).toEqual([B.index]);
     expect(ctx.electronAPI.x402Approve).toHaveBeenCalledTimes(1);
   });
@@ -1718,6 +1718,233 @@ describe('dapp-x402 approval card lifecycle', () => {
     // A's own empty balances do apply.
     ctx.balancesUpdatedHandlers[0]({ webContentsId: 7, address: A.address.toUpperCase().replace('0X', '0x'), balances: {} });
     expect(ctx.elements['x402-approval-insufficient'].classList.contains('hidden')).toBe(false);
+  });
+
+  // Codex on freedom-browser #1663 (A4): a card read with 18 decimals, the
+  // list then adopted with 6: the card is read again and its allowance
+  // typed afresh, so no cap of 10¹⁹ units goes to the approval for "10".
+  test('a new token snapshot reads an open card again and clears its allowance', async () => {
+    const ctx = await loadDappX402();
+    const listeners = {};
+    for (const [event, handler] of window.addEventListener.mock.calls) listeners[event] = handler;
+    expect(typeof listeners['tokens:changed']).toBe('function');
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    ctx.elements['x402-approval-grant-toggle'].checked = true;
+    ctx.elements['x402-approval-grant-cap-input'].value = '10';
+    const reads = ctx.electronAPI.x402GetDetails.mock.calls.length;
+    listeners['tokens:changed']({ detail: { version: 9 } });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(reads + 1);
+    expect(ctx.elements['x402-approval-grant-toggle'].checked).toBe(false);
+    expect(ctx.elements['x402-approval-error'].textContent).toContain("token details changed");
+  });
+
+  // Codex on freedom-browser #1663, B6: while the card is read again after
+  // a token change, Pay is off and a click asks nothing; of two reads, the
+  // older one's answer changes nothing; and an older read's delayed failure
+  // never releases a signature begun since, nor gives Pay back under it.
+  test('a reread after a token change: Pay off until it answers, older answers and failures change nothing', async () => {
+    const ctx = await loadDappX402();
+    const listeners = {};
+    for (const [event, handler] of window.addEventListener.mock.calls) listeners[event] = handler;
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    const pay = ctx.elements['x402-approval-approve'];
+    expect(pay.disabled).toBe(false);
+    // Two reads out at once, answered in reverse: each held until released.
+    const replies = [];
+    ctx.electronAPI.x402GetDetails.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          replies.push({ resolve, reject });
+        })
+    );
+    listeners['tokens:changed']({ detail: { version: 9 } });
+    await flushMicrotasks();
+    expect(pay.disabled).toBe(true);
+    // A click while it reads asks nothing.
+    await pay.fire('click');
+    await flushMicrotasks();
+    expect(ctx.wallet.confirmSigning).not.toHaveBeenCalled();
+    listeners['tokens:changed']({ detail: { version: 10 } });
+    await flushMicrotasks();
+    expect(replies).toHaveLength(2);
+    // The newer read answers first: drawn, Pay back.
+    const six = createAccept();
+    replies[1].resolve({ success: true, detectionId: 'event-det', url: 'https://pay.example/article', accepts: [six], initialSelectionIndex: 0 });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(pay.disabled).toBe(false);
+    // Pay: a signature under way, its lock held.
+    let answerSigning;
+    ctx.wallet.confirmSigning.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerSigning = resolve;
+        })
+    );
+    const paying = pay.fire('click');
+    await flushMicrotasks();
+    const flight = await import('./signature-flight.js');
+    expect(flight.isSignatureInFlight()).toBe(true);
+    expect(pay.disabled).toBe(true);
+    // The older read fails late: nothing of it shows, the lock holds, and
+    // Pay stays off under the signature.
+    replies[0].resolve({ success: false, error: 'gone' });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(flight.isSignatureInFlight()).toBe(true);
+    expect(pay.disabled).toBe(true);
+    expect(ctx.elements['x402-approval-error'].textContent).not.toContain("couldn't be read again");
+    answerSigning({ success: true, token: 'x402-token-1', expiresAt: 1 });
+    await paying;
+    expect(ctx.electronAPI.x402Approve).toHaveBeenCalledTimes(1);
+  });
+
+  // Codex on freedom-browser #1663, C3: Pay stays off until a reread's
+  // unlock check is done, and an older read's unlock state, answering last,
+  // never overrides the newer read's: unlocked then, locked now, the card
+  // stays locked.
+  test("a reread keeps Pay off through its unlock check; an older read's unlocked state changes nothing", async () => {
+    const ctx = await loadDappX402();
+    const listeners = {};
+    for (const [event, handler] of window.addEventListener.mock.calls) listeners[event] = handler;
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    const pay = ctx.elements['x402-approval-approve'];
+    const unlock = ctx.elements['x402-approval-unlock'];
+    expect(pay.disabled).toBe(false);
+    const details = [];
+    ctx.electronAPI.x402GetDetails.mockImplementation(() => new Promise((resolve) => details.push(resolve)));
+    const statuses = [];
+    window.identity.getStatus.mockImplementation(() => new Promise((resolve) => statuses.push(resolve)));
+    const answer = { success: true, detectionId: 'event-det', url: 'https://pay.example/article', accepts: [createAccept()], initialSelectionIndex: 0 };
+    // The first read answers, and waits on its unlock check: Pay stays off.
+    listeners['tokens:changed']({ detail: { version: 9 } });
+    await flushMicrotasks();
+    details[0](answer);
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(statuses).toHaveLength(1);
+    expect(pay.disabled).toBe(true);
+    // A second read, whose unlock check finds the vault locked.
+    listeners['tokens:changed']({ detail: { version: 10 } });
+    await flushMicrotasks();
+    details[1](answer);
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(statuses).toHaveLength(2);
+    statuses[1]({ isUnlocked: false });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(unlock.classList.contains('hidden')).toBe(false);
+    expect(pay.disabled).toBe(true);
+    // The first read's check answers last, unlocked: nothing of it applies.
+    statuses[0]({ isUnlocked: true });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(unlock.classList.contains('hidden')).toBe(false);
+    expect(pay.disabled).toBe(true);
+  });
+
+  // Codex on freedom-browser #1663, D2: the card's first unlock check and a
+  // reread's share one generation. The first check answering after a token
+  // reread's check is written over nothing, whichever it says: locked then
+  // unlocked (Pay would come back over a locked vault), or the reverse
+  // (Pay would go under an unlocked one).
+  test.each([
+    ['locked', 'unlocked'],
+    ['unlocked', 'locked'],
+  ])("a reread's unlock check (%s) stands over the card's first one answering after it (%s)", async (reread, first) => {
+    const ctx = await loadDappX402();
+    const listeners = {};
+    for (const [event, handler] of window.addEventListener.mock.calls) listeners[event] = handler;
+    const statuses = [];
+    window.identity.getStatus.mockImplementation(() => new Promise((resolve) => statuses.push(resolve)));
+    const showing = ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    // The card's first unlock check is out.
+    expect(statuses).toHaveLength(1);
+    listeners['tokens:changed']({ detail: { version: 9 } });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(statuses).toHaveLength(2);
+    const pay = ctx.elements['x402-approval-approve'];
+    const unlock = ctx.elements['x402-approval-unlock'];
+    statuses[1]({ isUnlocked: reread === 'unlocked' });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const shown = () => ({ locked: !unlock.classList.contains('hidden'), pay: !pay.disabled });
+    const after = reread === 'locked' ? { locked: true, pay: false } : { locked: false, pay: true };
+    expect(shown()).toEqual(after);
+    // The first check answers last: nothing of it is written.
+    statuses[0]({ isUnlocked: first === 'unlocked' });
+    await showing;
+    await flushMicrotasks();
+    expect(shown()).toEqual(after);
+  });
+
+  // Codex on freedom-browser #1663, E2: a token reread overtakes the card's
+  // first unlock check, and its details read fails. Pay stays off, through
+  // repaints, until a fresh status check answers; the first check's answer
+  // is written over nothing. Pay then follows the fresh check.
+  test.each([
+    ['unlocked', { locked: false, pay: true }],
+    ['locked', { locked: true, pay: false }],
+  ])('a failed reread reads the vault afresh, Pay off until it answers (%s)', async (fresh, after) => {
+    const ctx = await loadDappX402();
+    const listeners = {};
+    for (const [event, handler] of window.addEventListener.mock.calls) listeners[event] = handler;
+    const statuses = [];
+    window.identity.getStatus.mockImplementation(() => new Promise((resolve) => statuses.push(resolve)));
+    const showing = ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(statuses).toHaveLength(1);
+    ctx.electronAPI.x402GetDetails.mockResolvedValueOnce({ success: false, error: 'gone' });
+    listeners['tokens:changed']({ detail: { version: 9 } });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const pay = ctx.elements['x402-approval-approve'];
+    const unlock = ctx.elements['x402-approval-unlock'];
+    expect(ctx.elements['x402-approval-error'].textContent).toContain("couldn't be read again");
+    // A fresh status check is out, and Pay is off, a repaint included.
+    expect(statuses).toHaveLength(2);
+    expect(pay.disabled).toBe(true);
+    await ctx.elements['x402-approval-grant-toggle'].fire('change');
+    expect(pay.disabled).toBe(true);
+    // The first check answers "locked": overtaken, nothing of it written.
+    statuses[0]({ isUnlocked: false });
+    await showing;
+    await flushMicrotasks();
+    expect(pay.disabled).toBe(true);
+    expect(unlock.classList.contains('hidden')).toBe(true);
+    // The fresh one decides.
+    statuses[1]({ isUnlocked: fresh === 'unlocked' });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect({ locked: !unlock.classList.contains('hidden'), pay: !pay.disabled }).toEqual(after);
+    // The failure is still said: an unlocked answer's repaint doesn't clear
+    // it (F1).
+    expect(ctx.elements['x402-approval-error'].textContent).toContain("couldn't be read again");
+    expect(ctx.elements['x402-approval-error'].classList.contains('hidden')).toBe(false);
+  });
+
+  test("main's refusal of a changed token reads the card again, with nothing asked", async () => {
+    const ctx = await loadDappX402();
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    ctx.wallet.confirmSigning.mockResolvedValueOnce({ success: false, code: 'ASSET_CHANGED', error: 'changed' });
+    const reads = ctx.electronAPI.x402GetDetails.mock.calls.length;
+    await ctx.elements['x402-approval-approve'].fire('click');
+    await flushMicrotasks();
+    expect(ctx.electronAPI.x402Approve).not.toHaveBeenCalled();
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(reads + 1);
+    // The asset the card computed with went along.
+    expect(ctx.wallet.confirmSigning.mock.calls[0][3]).toMatchObject({ asset: { decimals: 6 } });
   });
 
   test('renders an approval card from the approval-needed event and submits the selected grant', async () => {
@@ -1763,7 +1990,7 @@ describe('dapp-x402 approval card lifecycle', () => {
         capAmount: '10000000',
         windowSeconds: 30 * 24 * 60 * 60,
       },
-    }, { expectAccount: null });
+    }, expect.objectContaining({ expectAccount: null }));
     // …and hands it to the approval.
     expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith({
       webContentsId: 7,
@@ -2038,6 +2265,8 @@ describe('dapp-x402 approval card lifecycle', () => {
       resourceType: 'image',
     });
 
+    // Shown once its unlock check is written: Pay comes with it (E2).
+    await flushMicrotasks();
     await ctx.elements['x402-approval-approve'].fire('click');
 
     expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(false);
@@ -2046,7 +2275,7 @@ describe('dapp-x402 approval card lifecycle', () => {
       'x402-payment',
       null,
       expect.objectContaining({ detectionId: 'det-1', acceptIndex: 0, grant: null }),
-      { expectAccount: null }
+      expect.objectContaining({ expectAccount: null })
     );
     expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith({
       webContentsId: 7,
@@ -2114,7 +2343,7 @@ describe('dapp-x402 approval card lifecycle', () => {
       'x402-payment',
       null,
       expect.objectContaining({ acceptIndex: 1, accept: dai.accept }),
-      { expectAccount: null }
+      expect.objectContaining({ expectAccount: null })
     );
     expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith(
       expect.objectContaining({ selectedAcceptIndex: 1, confirmation: 'x402-token-1' })
@@ -2155,6 +2384,8 @@ describe('dapp-x402 approval card lifecycle', () => {
       url: 'https://pay.example/article',
       resourceType: 'image',
     });
+    // Shown once its unlock check is written: Pay comes with it (E2).
+    await flushMicrotasks();
     await ctx.elements['x402-approval-approve'].fire('click');
     expect(ctx.elements['x402-approval-approve'].textContent).toMatch(/^Signing/);
     // The payment owns the sidebar for the whole flight.
@@ -2190,6 +2421,8 @@ describe('dapp-x402 approval card lifecycle', () => {
       url: 'https://pay.example/article',
       resourceType: 'image',
     });
+    // Shown once its unlock check is written: Pay comes with it (E2).
+    await flushMicrotasks();
     await ctx.elements['x402-approval-approve'].fire('click');
     expect(flight.isSignatureInFlight()).toBe(true);
 
@@ -2279,6 +2512,8 @@ describe('dapp-x402 approval card lifecycle', () => {
       url: 'https://pay.example/article',
       resourceType: 'image',
     });
+    // Shown once its unlock check is written: Pay comes with it (E2).
+    await flushMicrotasks();
     await ctx.elements['x402-approval-approve'].fire('click');
 
     ctx.approvalResultHandlers[0]({ detectionId: 'other-det', success: false, cancelled: true });

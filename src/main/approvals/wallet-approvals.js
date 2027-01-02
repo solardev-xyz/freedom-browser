@@ -233,6 +233,9 @@ function builtSafeTxView(safeTx) {
  * @param {object} [deps.accounts] - wallet/account-resolve.js, or a fake of it
  * @param {(chainId: number) => string|null} deps.chainName
  * @param {(chainId: number) => string|null} deps.nativeSymbol
+ * @param {(listener: Function) => Function} [deps.onTokensChanged] main's
+ *   token snapshot's changes (token-registry.js): `listener` after each,
+ *   until the function returned is called
  * @param {(tx: object) => Promise<object>} deps.checkFees
  * @param {(tx: object, options: object) => Promise<object>} deps.checkAtApproval
  * @param {(chainId: number, asset: string) => object|null} [deps.tokenOf] an
@@ -248,6 +251,7 @@ function createWalletApprovals({
   chromeWindowOf,
   chainName = () => null,
   nativeSymbol = () => null,
+  onTokensChanged = () => () => {},
   checkFees,
   checkAtApproval,
   tokenOf = () => null,
@@ -538,7 +542,17 @@ function createWalletApprovals({
    * the token, on the chrome's screen (design 0011: "Device steps keep
    * today's paths after the decision").
    *
-   * @param {object} request `{ sender, kind, index, payload, feeChecked }`,
+   * An amount in a token's units (`current`, freedom-core #784): the
+   * caller's check that the token the amount was computed from is still
+   * the wallet's, against main's own record of the operation, which throws
+   * (`ASSET_CHANGED`) to ask and mint nothing. It runs right before each
+   * prompt is shown, with no await between; on each change to the token
+   * snapshot while the prompt is up, closing it on a failure (the
+   * request then ends with that refusal, nothing minted); and right
+   * before `onApproved`, which mints with no await before the core's
+   * `approval.issue` (Codex on freedom-browser #1663, B1).
+   *
+   * @param {object} request `{ sender, kind, index, payload, feeChecked, current? }`,
    *   or `windowId` in place of `sender` for a step main itself runs in a
    *   window (a Safe owner's signature, safe/ledger-owners.js); a
    *   `safe-send`'s payload is the SafeTx the core built, main's own
@@ -570,7 +584,35 @@ function createWalletApprovals({
     }
   }
 
-  async function confirm({ sender, windowId: inWindow, kind, index, payload, feeChecked }, onApproved = () => ({})) {
+  /**
+   * Watches the token snapshot while a prompt is up: on a change that
+   * `current` refuses, `signal` aborts (the prompt closes) and `error` is
+   * that refusal. `stop()` ends the watch.
+   */
+  function watchTokens(current) {
+    const controller = new AbortController();
+    const watch = { signal: controller.signal, error: null, stop: () => {} };
+    let stopped = false;
+    let unsubscribe = () => {};
+    watch.stop = () => {
+      stopped = true;
+      unsubscribe();
+    };
+    unsubscribe =
+      onTokensChanged(() => {
+        if (stopped) return;
+        try {
+          current();
+        } catch (err) {
+          watch.error = err;
+          watch.stop();
+          controller.abort();
+        }
+      }) || (() => {});
+    return watch;
+  }
+
+  async function confirm({ sender, windowId: inWindow, kind, index, payload, feeChecked, current = null }, onApproved = () => ({})) {
     const promptKind = PROMPT_KINDS[kind];
     if (!promptKind) throw new Error(`wallet-approvals: not a wallet kind: ${kind}`);
     let windowId = Number.isInteger(inWindow) ? inWindow : null;
@@ -588,6 +630,10 @@ function createWalletApprovals({
     for (;;) {
       const view = await viewOf(kind, index, payload, { verdict, askAgain, replaced });
       if (!view) return NO_ACCOUNT;
+      // The amount's token, still the wallet's after the view's reads, or
+      // nothing is shown; and watched while the prompt is up.
+      if (current) current();
+      const tokensWatch = current ? watchTokens(current) : null;
       let release;
       const released = new Promise((resolve) => {
         release = resolve;
@@ -601,7 +647,11 @@ function createWalletApprovals({
           // The chrome's request, kept here while the prompt waits: charged
           // to the prompt budget with its view.
           holds: payload,
+          ...(tokensWatch ? { signal: tokensWatch.signal } : {}),
         });
+        tokensWatch?.stop();
+        // Closed because its token changed: that refusal, nothing minted.
+        if (tokensWatch?.error) throw tokensWatch.error;
         if (decision?.error) return LIMITED;
         if (decision?.approve !== true) return REJECTED;
         if (feeChecked) {
@@ -620,6 +670,11 @@ function createWalletApprovals({
         // signs as while the prompt was up mints nothing (Codex's eighth
         // look at #1566).
         if (DIRECT_SIGNING.has(kind)) await signerStillSigns(kind, index, payload, view.account);
+        // The amount's token checked last, after every await above and
+        // right before the mint (`onApproved`, no await before the core's
+        // `approval.issue`): a change while the fee or the account was read
+        // again mints nothing.
+        if (current) current();
         let minted;
         try {
           // The core runs its own fee check as it mints (design 0012): a fee
@@ -643,6 +698,7 @@ function createWalletApprovals({
           enumerable: false,
         });
       } finally {
+        tokensWatch?.stop();
         release();
       }
     }
@@ -1115,6 +1171,7 @@ function getWalletApprovals() {
         const symbol = registry()?.[chainId]?.nativeSymbol;
         return typeof symbol === 'string' ? symbol : null;
       },
+      onTokensChanged: (listener) => require('../token-registry').onTokensChanged(listener),
       checkFees: (tx) => fees.checkFees(tx),
       checkAtApproval: (tx, options) => fees.checkAtApproval(tx, options),
       tokenOf: (chainId, asset) => {

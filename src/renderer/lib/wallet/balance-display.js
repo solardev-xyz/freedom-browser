@@ -49,6 +49,26 @@ export function onBalancesShown(fn) {
   balanceListeners.push(fn);
 }
 
+/**
+ * The token the wallet has under `key` now, as the asset lists hand it out
+ * (`{ key, ...entry }`), or null. A form resolves its asset by key with it,
+ * never from a list drawn before the registry was read again.
+ */
+export function tokenByKey(key) {
+  const entry = typeof key === 'string' ? walletState.registeredTokens?.[key] : null;
+  return entry ? { key, ...entry } : null;
+}
+
+const registryListeners = [];
+/**
+ * Run `fn` each time the chain registry is read again (loadChainRegistry):
+ * a token's entry may have changed, as when the identity core's built-in
+ * list comes (freedom-core #784).
+ */
+export function onRegistryLoaded(fn) {
+  registryListeners.push(fn);
+}
+
 const failureListeners = [];
 /** Run `fn` each time a read of the active account's balances fails (#1599). */
 export function onBalancesFailed(fn) {
@@ -106,28 +126,81 @@ export async function refreshBalances(forceRefresh = false) {
   }
 }
 
+// The newest token snapshot installed (main's version, token-registry.js):
+// an answer older than it, from two reads that crossed, changes nothing
+// (freedom-core #784).
+let registryVersion = 0;
+// Registry reads, numbered as they start, and the latest one whose answer
+// was taken: an answer from a read older than it is dropped whole, chains
+// and tokens together, and says nothing of the registry's state (Codex on
+// freedom-browser #1663, B7).
+let registryReads = 0;
+let registryTaken = 0;
+// What the last registry read taken said: why the chains and tokens are
+// unavailable, or null. Only a registry read changes it.
+let registryError = null;
+
 /**
- * Load chain registry data
+ * Load chain registry data. Resolves `{ ok, error }`: `ok` when both the
+ * chains and the tokens were read. Main refuses them without the identity
+ * core's built-in list; the wallet then says so, rather than show an empty
+ * or loading list, and keeps what it had (freedom-core #784). The chains
+ * and tokens are taken together or not at all: from one answer, the
+ * newest read's, with both read and the tokens no older than the snapshot
+ * installed. An answer overtaken by a newer read, or carrying an older
+ * snapshot, changes nothing (`{ ok: false, stale: true }`), its failure
+ * included.
  */
 export async function loadChainRegistry() {
+  const read = ++registryReads;
+  // Overtaken: a newer read's answer was taken first.
+  const overtaken = () => read < registryTaken;
   try {
     const [chainsResult, tokensResult] = await Promise.all([
       window.networks.getChains(),
       window.tokens.getTokens(),
     ]);
-
-    if (chainsResult.success) {
+    if (overtaken()) return { ok: false, error: null, stale: true };
+    const ok = Boolean(chainsResult?.success && tokensResult?.success);
+    if (ok) {
+      const version = Number.isSafeInteger(tokensResult.version) ? tokensResult.version : null;
+      // An older snapshot than the one installed: crossed with a newer read.
+      if (version !== null && version < registryVersion) return { ok: false, error: null, stale: true };
+      if (version !== null) registryVersion = version;
+    }
+    registryTaken = read;
+    if (ok) {
       walletState.registeredChains = chainsResult.chains;
-    }
-
-    if (tokensResult.success) {
       walletState.registeredTokens = tokensResult.tokens;
+      registryListeners.forEach((fn) => fn());
     }
+    const error = ok ? null : (!chainsResult?.success && chainsResult?.error) || tokensResult?.error || 'unavailable';
+    showRegistryUnavailable(error);
     // The assets known now: what waited on them with the balances already
     // shown (a Send form's asset) picks again (#1599).
-    if (balancesKnown()) balanceListeners.forEach((fn) => fn());
+    if (ok && balancesKnown()) balanceListeners.forEach((fn) => fn());
+    return { ok, error };
   } catch (err) {
     console.error('[WalletUI] Failed to load chain registry:', err);
+    if (overtaken()) return { ok: false, error: null, stale: true };
+    registryTaken = read;
+    showRegistryUnavailable(err?.message || 'unavailable');
+    return { ok: false, error: err?.message || 'unavailable' };
+  }
+}
+
+/** The wallet's chains and tokens couldn't be read (`error`), said under
+ * the asset list until a registry read succeeds; none (null) hides it. */
+function showRegistryUnavailable(error) {
+  registryError = error || null;
+  if (!balanceErrorEl) return;
+  const text = document.getElementById?.('balance-error-text');
+  if (registryError) {
+    if (text) text.textContent = `The wallet's chains and tokens are unavailable: ${registryError}`;
+    balanceErrorEl.classList.remove('hidden');
+  } else {
+    if (text?.textContent?.startsWith("The wallet's chains and tokens are unavailable")) text.textContent = '';
+    balanceErrorEl.classList.add('hidden');
   }
 }
 
@@ -335,8 +408,10 @@ function stopBalanceRefresh() {
   }
 }
 
+// A balance read hides no registry error: that one goes only when the
+// registry is read again (B7).
 function hideBalanceError() {
-  if (balanceErrorEl) {
+  if (balanceErrorEl && !registryError) {
     balanceErrorEl.classList.add('hidden');
   }
 }

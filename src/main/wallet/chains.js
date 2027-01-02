@@ -11,20 +11,13 @@ const {
 } = require('../networks/network-registry');
 
 // Additional chain metadata not in the registry
-// (contracts, supportsHelios, etc.)
-const ETHER_NATIVE_CURRENCY = { name: 'Ether', symbol: 'ETH', decimals: 18 };
-
+// (contracts, supportsHelios, etc.). A builtin chain's native currency is
+// the identity core's (networks/core-builtins.js), in the registry.
 const CHAIN_METADATA = {
   1: {
-    nativeCurrency: ETHER_NATIVE_CURRENCY,
     supportsHelios: true,
   },
   100: {
-    nativeCurrency: {
-      name: 'xDAI',
-      symbol: 'xDAI',
-      decimals: 18,
-    },
     supportsHelios: false,
     contracts: {
       bzzToken: '0xdBF3Ea6F5beE45c02255B2c26a16F300502F68da',
@@ -34,7 +27,6 @@ const CHAIN_METADATA = {
     },
   },
   8453: {
-    nativeCurrency: ETHER_NATIVE_CURRENCY,
     supportsHelios: false,
   },
 };
@@ -51,8 +43,9 @@ function getChain(chainId) {
 
   const metadata = CHAIN_METADATA[chainId] || {};
 
-  // Build nativeCurrency from registry if not in metadata
-  const nativeCurrency = metadata.nativeCurrency || {
+  // A builtin chain's from the core's list; a custom chain's from its
+  // symbol, as before.
+  const nativeCurrency = (registryChain.builtin && registryChain.nativeCurrency) || {
     name: registryChain.nativeSymbol,
     symbol: registryChain.nativeSymbol,
     decimals: 18,

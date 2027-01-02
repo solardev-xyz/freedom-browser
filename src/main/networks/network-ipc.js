@@ -127,24 +127,43 @@ function normalizeChainForStorage(chain) {
     : chain;
 }
 
+// The decimals a token's amounts can be computed with (token-registry.js
+// `addCustomToken` takes no others).
+const MAX_DECIMALS = 36;
+
+/**
+ * A custom chain's native token, `{ token }`, or `{ error }` when the
+ * chain can't have one: no currency symbol, or decimals that aren't a
+ * whole number from 0 to 36. The decimals are read as the base read them
+ * (`Number(decimals)`: none given is 18, an explicit null 0, "6" is 6),
+ * and `addChain` saves the chain with the same number (Codex on
+ * freedom-browser #1663, D1, E1). Checked before the chain is saved: no
+ * chain is added without its native token.
+ */
 function nativeTokenForChain(chain, chainId) {
   const nativeCurrency = chain?.nativeCurrency || {};
   const symbol = String(nativeCurrency.symbol || chain?.nativeSymbol || '').trim();
-  if (!symbol) return null;
-
-  const decimals = Number(nativeCurrency.decimals);
+  if (!symbol) return { error: 'A chain needs its currency symbol' };
+  const given = nativeCurrency.decimals;
+  const decimals = given === undefined ? 18 : Number(given);
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > MAX_DECIMALS) {
+    return { error: `Currency decimals must be a whole number from 0 to ${MAX_DECIMALS}` };
+  }
   return {
-    chainId: Number(chainId),
-    address: null,
-    symbol,
-    name: String(nativeCurrency.name || symbol).trim() || symbol,
-    decimals: Number.isInteger(decimals) && decimals >= 0 ? decimals : 18,
+    token: {
+      chainId: Number(chainId),
+      address: null,
+      symbol,
+      name: String(nativeCurrency.name || symbol).trim() || symbol,
+      decimals,
+    },
   };
 }
 
 function registerNetworkConfigIpc() {
   ipcMain.handle('networks:get-config', async () => {
     try {
+      await registry.builtinsReady();
       return { success: true, ...(await getConfig()) };
     } catch (err) {
       return { success: false, error: err?.message || 'Network configuration unavailable' };
@@ -229,50 +248,95 @@ function registerNetworkConfigIpc() {
   });
 
   // The chain set — the wallet and dapp provider read chains from here.
-  ipcMain.handle('networks:get-chains', () => {
-    return { success: true, chains: registry.getAllNetworks() };
-  });
+  // These answer once the running core has answered a valid list of
+  // built-in chains, and refuse with the reason when it can't
+  // (core-builtins.js): never a chain set without them, and no chain added
+  // that could take a built-in chain's ID.
+  ipcMain.handle('networks:get-chains', () =>
+    withBuiltins(() => ({ success: true, chains: registry.getAllNetworks() }))
+  );
 
-  ipcMain.handle('networks:get-chain', (_event, chainId) => {
-    const chain = registry.getNetwork(chainId);
-    return chain ? { success: true, chain } : { success: false, error: 'Chain not found' };
-  });
+  ipcMain.handle('networks:get-chain', (_event, chainId) =>
+    withBuiltins(() => {
+      const chain = registry.getNetwork(chainId);
+      return chain ? { success: true, chain } : { success: false, error: 'Chain not found' };
+    })
+  );
 
-  ipcMain.handle('networks:get-available-chains', () => {
-    return { success: true, chains: registry.getAvailableChains() };
-  });
+  ipcMain.handle('networks:get-available-chains', () =>
+    withBuiltins(() => ({ success: true, chains: registry.getAvailableChains() }))
+  );
 
-  ipcMain.handle('networks:is-chain-available', (_event, chainId) => {
-    return { success: true, available: registry.isChainAvailable(chainId) };
-  });
+  ipcMain.handle('networks:is-chain-available', (_event, chainId) =>
+    withBuiltins(() => ({ success: true, available: registry.isChainAvailable(chainId) }))
+  );
 
-  ipcMain.handle('networks:add-chain', async (_event, chain, rpcUrls, options) => {
-    const error = await addedServesItsChain(chain, rpcUrls, options);
-    if (error) return { success: false, error };
-    const normalizedChain = normalizeChainForStorage(chain);
-    const result = registry.addCustomChain(normalizedChain, rpcUrls || []);
-    if (result.success) {
-      // Register the chain's native asset so the wallet fetches its
-      // balance — balances iterate token entries, and a custom chain
-      // has none otherwise. Best-effort: a chain with no currency
-      // symbol simply gets no native token.
-      const nativeToken = nativeTokenForChain(normalizedChain, result.chainId);
-      if (nativeToken) tokenRegistry.addCustomToken(nativeToken);
-      refreshDownstream();
-    }
-    return result;
-  });
+  ipcMain.handle('networks:add-chain', (_event, chain, rpcUrls, options) =>
+    withBuiltins(() => addChain(chain, rpcUrls, options))
+  );
 
-  ipcMain.handle('networks:remove-chain', (_event, chainId) => {
-    const result = registry.removeCustomChain(chainId);
-    if (result.success) {
-      tokenRegistry.removeCustomToken(tokenRegistry.getTokenKey(Number(chainId), null));
-      refreshDownstream();
-    }
-    return result;
-  });
+  ipcMain.handle('networks:remove-chain', (_event, chainId) =>
+    withBuiltins(() => removeChain(chainId))
+  );
 
   console.log('[NetworkConfig] IPC handlers registered');
 }
 
-module.exports = { registerNetworkConfigIpc };
+/** `answer()` once the built-in chains are known; else their refusal. */
+async function withBuiltins(answer) {
+  try {
+    await registry.builtinsReady();
+  } catch (err) {
+    return { success: false, error: err?.message || 'Built-in chains unavailable' };
+  }
+  return answer();
+}
+
+/**
+ * Add a user-defined chain, or update one added before, with its native
+ * token: balances iterate token entries, and the Send form computes a
+ * native amount with the token's decimals. The two are saved together or
+ * not at all (Codex on freedom-browser #1663, D1): a chain whose native
+ * token can't be had (no symbol, decimals outside 0 to 36) is refused
+ * before anything is saved, and one whose token the registry then
+ * refuses (a failed save) is put back as it was, with that refusal.
+ */
+async function addChain(chain, rpcUrls, options) {
+  let normalizedChain = normalizeChainForStorage(chain);
+  const native = nativeTokenForChain(normalizedChain, normalizedChain?.chainId);
+  if (native.error) return { success: false, error: native.error };
+  // The chain's currency with the decimals its native token gets, so the
+  // two records agree (the Payments page reads the chain's).
+  if (normalizedChain?.nativeCurrency && typeof normalizedChain.nativeCurrency === 'object') {
+    normalizedChain = {
+      ...normalizedChain,
+      nativeCurrency: { ...normalizedChain.nativeCurrency, decimals: native.token.decimals },
+    };
+  }
+  const error = await addedServesItsChain(chain, rpcUrls, options);
+  if (error) return { success: false, error };
+  const previous = registry.getCustomChain(normalizedChain?.chainId);
+  const result = registry.addCustomChain(normalizedChain, rpcUrls || []);
+  if (!result.success) return result;
+  const registered = tokenRegistry.addCustomToken({ ...native.token, chainId: Number(result.chainId) });
+  if (!registered?.success) {
+    registry.restoreCustomChain(result.chainId, previous);
+    return {
+      success: false,
+      error: `The chain wasn't saved: its currency couldn't be added (${registered?.error || 'unknown error'})`,
+    };
+  }
+  refreshDownstream();
+  return result;
+}
+
+function removeChain(chainId) {
+  const result = registry.removeCustomChain(chainId);
+  if (result.success) {
+    tokenRegistry.removeCustomToken(tokenRegistry.getTokenKey(Number(chainId), null));
+    refreshDownstream();
+  }
+  return result;
+}
+
+module.exports = { registerNetworkConfigIpc, refreshDownstream };

@@ -1,3 +1,12 @@
+// The wallet's token snapshot (token-registry.js, freedom-core #784): every
+// token a send names is current, but where a test says otherwise
+// (`mockAssets.current`). The check's own cases: wallet-ipc.test.js.
+const mockAssets = { current: () => true };
+jest.mock('../token-registry', () => ({
+  ...jest.requireActual('../token-registry'),
+  assetCurrent: (...args) => mockAssets.current(...args),
+}));
+
 jest.mock('electron', () => ({
   ipcMain: { handle: jest.fn() },
   webContents: { fromId: jest.fn(() => null) },
@@ -111,9 +120,15 @@ jest.mock('../core/vault-backend', () => {
 // replaced per test: the panel's prompt and its token bind this, not the
 // chrome's copy.
 // Main's record of the payment: what the chrome sent, unless a test says.
-const mockX402Record = { build: (_sender, payload) => payload };
+const mockX402Record = { build: (_sender, payload) => payload, assetCheck: () => {} };
 jest.mock('../x402/ipc', () => ({
   paymentApprovalRequest: (sender, payload) => mockX402Record.build(sender, payload),
+  // With main's check of the card's token against its entry, to run again
+  // before the prompt and the mint (freedom-core #784).
+  paymentApproval: (sender, payload, options) => ({
+    request: mockX402Record.build(sender, payload),
+    assetCheck: () => mockX402Record.assetCheck(options),
+  }),
   CAP_EDIT_REFUSED: "An auto-pay cap can only be lowered here: to raise one, set a new cap when you approve a payment",
 }));
 jest.mock('./auto-approve-pause', () => ({
@@ -138,6 +153,17 @@ describe('wallet-ipc', () => {
   });
 });
 
+
+// freedom-core #784: the chains and a fresh balance read need the identity
+// core's built-in list (networks/core-builtins.js); without it they refuse.
+test('the chain channels and a fresh balance read refuse without the core’s built-in list', async () => {
+  registerWalletIpc();
+  const handlerOf = (name) => ipcMain.handle.mock.calls.find(([channel]) => channel === name)[1];
+  const refused = { success: false, error: "Freedom couldn't read its built-in chains and tokens from the identity core" };
+  expect(await handlerOf('wallet:get-chain')({}, 100)).toEqual(refused);
+  expect(await handlerOf('wallet:get-chains')({})).toEqual(refused);
+  expect(await handlerOf('wallet:get-balances')({}, '0xabc')).toEqual(refused);
+});
 
 test('startup cached balance IPC never starts a fresh read', async () => {
   registerWalletIpc();
@@ -636,7 +662,8 @@ describe('signing handlers require a main-side confirmation', () => {
       const approved = await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, TX);
       expect(approved).toMatchObject({ success: true, token: expect.any(String), expiresAt: expect.any(Number) });
       expect(mintedBeforeAnswer).toBe(true);
-      expect(asked).toEqual([{ sender: chromeEvent.sender, kind: 'wallet-send', index: 0, payload: TX, feeChecked: true }]);
+      // With main's check of the send's token (freedom-core #784).
+      expect(asked).toEqual([{ sender: chromeEvent.sender, kind: 'wallet-send', index: 0, payload: TX, feeChecked: true, current: expect.any(Function) }]);
       // The fee is asked in the panel: the chrome's acknowledgement isn't read.
       expect(feeCheck.checkAtApproval).not.toHaveBeenCalled();
       expect(outstanding()).toBe(tokensBefore + 1);
@@ -656,6 +683,108 @@ describe('signing handlers require a main-side confirmation', () => {
       // The page kinds stay refused, unasked.
       expect(await handlers['wallet:confirm-signing'](chromeEvent, 'dapp-send', 0, TX)).toMatchObject({ success: false, code: 'SIGNING_NOT_CONFIRMED' });
       expect(asked).toHaveLength(before);
+    });
+
+    // freedom-core #784 (Codex on freedom-browser #1663, A2 and B1): a send
+    // names the token its atomic units were computed from; main asks for it
+    // only while that is the wallet's token now, right before the prompt and
+    // again last before the mint (wallet-approvals.js runs `current` there,
+    // as this stand-in does).
+    test("a send whose token changed: refused before it is asked, or on the approval before anything is minted", async () => {
+      const asked = [];
+      let current = true;
+      mockAssets.current = jest.fn(() => current);
+      mockWalletApprovals = {
+        confirm: jest.fn(async (request, onApproved) => {
+          asked.push(request);
+          request.current();
+          // The list changes while the panel is up.
+          current = false;
+          request.current();
+          return { ...(await onApproved()), approved: true };
+        }),
+      };
+      try {
+        const chromeEvent = { sender: { id: 501 } };
+        const asset = { chainId: TX.chainId, address: null, decimals: 18, symbol: 'xDAI' };
+        const tokensBefore = outstanding();
+        const late = await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, TX, { asset });
+        expect(late).toMatchObject({ success: false, code: 'ASSET_CHANGED', error: expect.stringContaining('details changed') });
+        expect(asked).toHaveLength(1);
+        expect(outstanding()).toBe(tokensBefore);
+        // TX calls approve(), not transfer(): what it moves is its native
+        // value, on the send's chain.
+        expect(mockAssets.current).toHaveBeenCalledWith(asset, { chainId: TX.chainId, contract: null });
+        // Already changed: nothing is asked at all.
+        const refused = await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, TX, { asset });
+        expect(refused).toMatchObject({ success: false, code: 'ASSET_CHANGED' });
+        expect(asked).toHaveLength(1);
+      } finally {
+        mockAssets.current = () => true;
+      }
+    });
+
+    // Codex on freedom-browser #1663, B4: which asset a send moves is read
+    // from main's own transaction, never from the metadata a window sends
+    // with it: an ERC-20 transfer's data names its contract, a send without
+    // it is native. A window naming another asset gets nothing asked or
+    // minted, and neither does a transfer that also carries a native value.
+    test('the asset is the one the transaction moves: ERC-20 transfer data with native metadata asks nothing', async () => {
+      const asked = [];
+      // The token registry's check of the contract, as token-registry.js
+      // has it (its decimals' part: token-registry.test.js).
+      mockAssets.current = jest.fn((asset, { contract }) =>
+        !asset ? false : contract === null ? asset.address === null : typeof contract === 'string' && asset.address?.toLowerCase() === contract.toLowerCase()
+      );
+      mockWalletApprovals = {
+        confirm: jest.fn(async (request, onApproved) => {
+          asked.push(request);
+          request.current();
+          return { ...(await onApproved()), approved: true };
+        }),
+      };
+      try {
+        const chromeEvent = { sender: { id: 501 } };
+        const USDC = '0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83';
+        const usdc = { chainId: 100, address: USDC, decimals: 6, symbol: 'USDC' };
+        const xdai = { chainId: 100, address: null, decimals: 18, symbol: 'xDAI' };
+        const recipient = '2222222222222222222222222222222222222222';
+        const transfer = {
+          ...TX,
+          to: USDC,
+          value: '0',
+          data: `0xa9059cbb${'0'.repeat(24)}${recipient}${(10n ** 6n).toString(16).padStart(64, '0')}`,
+        };
+        const native = { ...TX, to: `0x${recipient}`, value: '1000000000000000000', data: '0x' };
+        const tokensBefore = outstanding();
+        // ERC-20 transfer data, named as the native currency: refused.
+        expect(await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, transfer, { asset: xdai })).toMatchObject({
+          success: false,
+          code: 'ASSET_CHANGED',
+        });
+        expect(mockAssets.current).toHaveBeenCalledWith(xdai, { chainId: 100, contract: USDC });
+        // A native send named as a token: refused.
+        expect(await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, native, { asset: usdc })).toMatchObject({
+          success: false,
+          code: 'ASSET_CHANGED',
+        });
+        // A transfer with a native value beside it: no one asset covers it.
+        mockAssets.current.mockClear();
+        expect(
+          await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, { ...transfer, value: '1' }, { asset: usdc })
+        ).toMatchObject({ success: false, code: 'ASSET_CHANGED' });
+        expect(mockAssets.current).not.toHaveBeenCalled();
+        // No asset named at all: refused.
+        expect(await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, native)).toMatchObject({ success: false, code: 'ASSET_CHANGED' });
+        expect(asked).toHaveLength(0);
+        expect(outstanding()).toBe(tokensBefore);
+        // Each with its own asset: asked, and minted.
+        expect(await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, transfer, { asset: usdc })).toMatchObject({ success: true });
+        expect(await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, native, { asset: xdai })).toMatchObject({ success: true });
+        expect(asked).toHaveLength(2);
+      } finally {
+        mockAssets.current = () => true;
+      }
     });
   });
 
@@ -963,12 +1092,55 @@ describe('signing handlers require a main-side confirmation', () => {
       mockX402Record.build = (_sender, payload) => payload;
     });
 
+    // Codex on freedom-browser #1663, B1: the card's 10 USDC cap computed
+    // with 18 decimals; the token becomes 6 while the panel shows it. Main
+    // checks the card's token against its entry again before the mint
+    // (wallet-approvals.js runs `current` there, as this stand-in does):
+    // nothing reaches the core's approval.issue.
+    test('a token changed while the panel shows the cap: nothing minted', async () => {
+      let changed = false;
+      mockX402Record.assetCheck = jest.fn(() => {
+        if (changed) throw Object.assign(new Error("This token's details changed since it was reviewed, so nothing was approved. Review it again."), { code: 'ASSET_CHANGED' });
+      });
+      mockWalletApprovals = {
+        confirm: jest.fn(async (request, onApproved) => {
+          asked.push(request);
+          request.current();
+          changed = true;
+          request.current();
+          return { ...(await onApproved()), approved: true };
+        }),
+      };
+      try {
+        const asset = { chainId: 8453, address: MAIN_ACCEPT.asset, decimals: 18, symbol: 'USDC' };
+        const grant = { capAmount: '10000000000000000000', windowSeconds: 86400 };
+        const issued = mockApprovals.calls.filter((call) => call.method === 'approval.issue').length;
+        const result = await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', 0, { ...X402_PAYMENT, grant }, { asset });
+        expect(result).toMatchObject({ success: false, code: 'ASSET_CHANGED' });
+        expect(asked).toHaveLength(1);
+        // The card's token went to main's check, with the card's options.
+        expect(mockX402Record.assetCheck).toHaveBeenCalledWith({ asset });
+        expect(mockApprovals.calls.filter((call) => call.method === 'approval.issue')).toHaveLength(issued);
+        expect(outstanding()).toBe(0);
+      } finally {
+        mockX402Record.assetCheck = () => {};
+      }
+    });
+
     test('a payment asks the panel with main\'s record, and only its approval mints', async () => {
       const chrome = { ...X402_PAYMENT, accept: { ...X402_PAYMENT.accept, amount: '1' } };
       const result = await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', 9, chrome);
       expect(result).toMatchObject({ success: true, token: expect.any(String) });
       expect(asked).toEqual([
-        { sender: CHROME, kind: 'x402-payment', index: 0, payload: { ...X402_PAYMENT, accept: MAIN_ACCEPT }, feeChecked: false },
+        {
+          sender: CHROME,
+          kind: 'x402-payment',
+          index: 0,
+          payload: { ...X402_PAYMENT, accept: MAIN_ACCEPT },
+          feeChecked: false,
+          // main's check of the card's token against its entry (freedom-core #784)
+          current: expect.any(Function),
+        },
       ]);
       // The token binds main's entry, which x402:approve rebuilds; not the chrome's.
       expect(await payWith(result.token, 0, chrome)).toBe('mismatch');

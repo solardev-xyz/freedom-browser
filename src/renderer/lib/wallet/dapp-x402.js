@@ -199,6 +199,20 @@ export function initDappX402() {
     });
   });
 
+  // A new token snapshot in main (token-registry.js, freedom-core #784):
+  // an open card's figures and its allowance's cap were computed with the
+  // tokens before. It is read again, and the allowance is typed afresh. A
+  // card whose payment is being signed finishes: main asked for it only
+  // while its token was the wallet's.
+  window.addEventListener?.('tokens:changed', () => {
+    const request = pending;
+    if (!request || request.signing || request.ended) return;
+    resetGrantEditor();
+    rereadCard(request, { reason: 'tokens' }).catch((err) => {
+      console.error('[x402] reading the card again after a token change failed:', err);
+    });
+  });
+
   // Subresource sign-after-approve completion. The IPC approve handler
   // returns `pending: true` for subresource — the card stays in
   // "Signing..." until this event arrives with success or error.
@@ -295,6 +309,15 @@ function wireGrantEditor() {
   });
 }
 
+/** The token a card's entry computed its figures with, as main checks it
+ * (wallet-ipc.js): its chain, contract, decimals and the symbol shown;
+ * undefined without one. */
+function cardAsset(entry) {
+  const asset = entry?.asset;
+  if (!asset || typeof asset.decimals !== 'number') return undefined;
+  return { chainId: asset.chainId, address: asset.address ?? null, decimals: asset.decimals, symbol: asset.symbol };
+}
+
 function resetGrantEditor() {
   if (grantToggle) grantToggle.checked = false;
   if (grantCapInput) grantCapInput.value = String(DEFAULT_GRANT_CAP_USDC);
@@ -351,8 +374,12 @@ function updatePayButton() {
   reserveGrantCapError();
   if (!pending || pending.signing) return;
   // A request main has ended stays unpayable whatever the editor says
-  // (#1599; Codex on #1648): `approve` refuses it too.
-  if (pending.ended || screen?.classList.contains('is-locked')) {
+  // (#1599; Codex on #1648): `approve` refuses it too. So does a card
+  // being read again (`rereadCard`): its figures are about to change
+  // (Codex on freedom-browser #1663, B6).
+  // Nor while the card's latest unlock check is still out: Pay never comes
+  // back without a current one (E2).
+  if (pending.ended || pending.rereading || !unlockChecked(pending) || screen?.classList.contains('is-locked')) {
     approveBtn.disabled = true;
     return;
   }
@@ -1175,10 +1202,33 @@ async function refreshInsufficientBalances() {
   }
 }
 
+/**
+ * One more unlock generation for `card`: every unlock check on it (the
+ * first, a reread's, an unlock's, a failure's) and every reread takes
+ * one, and only the latest check's answer is written (Codex on
+ * freedom-browser #1663, C3 and D2). Returns the generation taken.
+ */
+function nextUnlockGeneration(card) {
+  if (!card) return 0;
+  card.unlockGeneration = (card.unlockGeneration ?? 0) + 1;
+  return card.unlockGeneration;
+}
+
+/** Whether `card`'s latest unlock check has been written: Pay is off until it is (E2). */
+const unlockChecked = (card) => (card?.unlockWritten ?? 0) === (card?.unlockGeneration ?? 0);
+
 // `isCurrent`: whether what is read is still to be shown, on the card it
 // was read for. Read first, written after (#1599): an answer for an older
-// card or turn changes nothing of the card up now.
+// card or turn changes nothing of the card up now. Nor does one overtaken
+// by a newer check or reread of the same card, or one answering while its
+// payment is being signed: written only while it is the card's latest
+// (`nextUnlockGeneration`). Resolves whether it was written.
 async function checkUnlockState(isCurrent = () => true) {
+  const card = pending;
+  const generation = nextUnlockGeneration(card);
+  const latest = () => !card || (pending === card && card.unlockGeneration === generation && !card.signing);
+  // No Pay until this answer is written (`unlockChecked`).
+  if (card && !card.signing) approveBtn.disabled = true;
   let state;
   try {
     // Device accounts sign payment authorizations on the device — no
@@ -1206,7 +1256,8 @@ async function checkUnlockState(isCurrent = () => true) {
     console.error('[x402] failed to check vault status:', err);
     state = { failed: true };
   }
-  if (!isCurrent()) return;
+  if (!isCurrent() || !latest()) return false;
+  if (card) card.unlockWritten = generation;
 
   if (state.unlocked) {
     // Either way: drop locked-mode collapse + re-derive Pay-button state
@@ -1217,7 +1268,7 @@ async function checkUnlockState(isCurrent = () => true) {
     screen?.classList.remove('is-locked');
     unlockBlock?.classList.add('hidden');
     if (pending) renderCard();
-    return;
+    return true;
   }
   if (state.failed) {
     // Treat status-check failure as locked — show the unlock UI in its
@@ -1229,7 +1280,7 @@ async function checkUnlockState(isCurrent = () => true) {
     touchIdBtn?.classList.add('hidden');
     passwordLink?.classList.add('hidden');
     passwordSection?.classList.remove('hidden');
-    return;
+    return true;
   }
 
   // Collapse to just the site header + unlock block + Reject — the CSS
@@ -1249,6 +1300,7 @@ async function checkUnlockState(isCurrent = () => true) {
     passwordLink?.classList.add('hidden');
     passwordSection?.classList.add('hidden');
   }
+  return true;
 }
 
 // The unlocks answer for the card they were pressed on: a newer card's
@@ -1294,8 +1346,9 @@ async function approve() {
   // Re-entrance guard, same shape as dapp-tx/dapp-sign: a second click
   // (the chooser's `change` handler re-renders the card, which re-enables
   // Pay) would start a second, concurrent device signature and let
-  // whichever finishes first settle the other one's flight.
-  if (!pending || pending.signing || pending.ended) return;
+  // whichever finishes first settle the other one's flight. Nor while the
+  // card is read again: Pay is off until its answer is drawn (B6).
+  if (!pending || pending.signing || pending.ended || pending.rereading || !unlockChecked(pending)) return;
 
   // Read the grant before anything else, from the same inputs the user
   // is looking at. An invalid cap refuses the click (Pay should already
@@ -1334,8 +1387,10 @@ async function approve() {
         grant: grant ?? null,
       },
       // The payer this card was read for (null when it read none): main
-      // asks for nothing on another account (#1599).
-      { expectAccount: request.account }
+      // asks for nothing on another account (#1599). And the token its
+      // figures and the allowance's cap were computed with: main asks only
+      // while that is the wallet's (freedom-core #784).
+      { expectAccount: request.account, asset: cardAsset(request.accepts?.[acceptIndex]) }
     );
     result = await window.electronAPI.x402Approve({
       webContentsId: request.webContentsId,
@@ -1348,6 +1403,14 @@ async function approve() {
     if (err?.code === 'ACCOUNT_CHANGED') {
       settleFlight(request);
       await rereadCard(request, { reason: 'account' });
+      return;
+    }
+    // The token changed since the card was read: nothing was asked. The
+    // card is read again, its allowance typed afresh (freedom-core #784).
+    if (err?.code === 'ASSET_CHANGED') {
+      settleFlight(request);
+      resetGrantEditor();
+      await rereadCard(request, { reason: 'tokens' });
       return;
     }
     // Refused at the approvals panel as at Pay: the same handover (below).
@@ -1453,7 +1516,11 @@ function restoreCardWithError(request, error) {
   if (backBtn) backBtn.disabled = false;
   updatePayButton();
   showError(error || 'Payment failed.');
-  if (/locked/i.test(error || '')) {
+  // Read afresh when the vault may have locked, or when no unlock check is
+  // current (one overtaken, or answering while a payment was signed):
+  // Pay follows the vault's state now, never an older check's (E2). A
+  // reread reads its own.
+  if (/locked/i.test(error || '') || (!request?.rereading && !unlockChecked(request))) {
     checkUnlockState(() => pending === request);
   }
 }
@@ -1501,6 +1568,21 @@ const REREAD_FAILED_TEXT = "The payment couldn't be read again. Try again in a m
  * paid; a second Pay is needed.
  */
 async function rereadCard(request, { reason = 'account' } = {}) {
+  // Each read numbered: Pay stays off until the latest one's answer is
+  // drawn and its unlock state read, and an older one's answer, failure or
+  // unlock state changes nothing, nor touches a signature begun since
+  // (Codex on freedom-browser #1663, B6 and C3).
+  const read = (request.rereads ?? 0) + 1;
+  request.rereads = read;
+  request.rereading = read;
+  // An unlock check still out (the card's first, say) answers for the card
+  // before this read: nothing of it is written now.
+  nextUnlockGeneration(request);
+  if (pending === request && !request.signing) approveBtn.disabled = true;
+  // Another card now, or a newer read of this one: that one decides.
+  const superseded = () => pending !== request || request.rereads !== read;
+  // This read still decides the card, with no signature under way.
+  const live = () => !superseded() && !request.signing;
   let details = null;
   try {
     details = await window.electronAPI.x402GetDetails({
@@ -1510,9 +1592,25 @@ async function rereadCard(request, { reason = 'account' } = {}) {
   } catch (err) {
     console.error('[x402] reading the card again failed:', err);
   }
-  if (pending !== request) return;
+  if (superseded()) return;
+  // A signature under way owns the card: this read changes nothing of it.
+  if (request.signing) {
+    request.rereading = null;
+    return;
+  }
   if (!details?.success) {
+    // Said, with Pay still off: the check this read overtook (the card's
+    // first, say) is read afresh, and Pay follows it (E2).
     restoreCardWithError(request, REREAD_FAILED_TEXT);
+    await checkUnlockState(live);
+    if (superseded()) return;
+    request.rereading = null;
+    if (request.signing) return;
+    if (unlockChecked(request)) updatePayButton();
+    // An unlocked answer repaints the card, which clears its error: said
+    // again while this read still owns the card, or its end instead (F1).
+    if (request.ended) showEnded(request);
+    else showError(REREAD_FAILED_TEXT);
     return;
   }
   const chosen = request.accepts?.[request.selectedAcceptIndex]?.accept;
@@ -1524,11 +1622,18 @@ async function rereadCard(request, { reason = 'account' } = {}) {
   request.account = details.account ?? null;
   if (payerChanged || kept < 0) resetGrantEditor();
   approveBtn.textContent = 'Pay';
+  // Drawn with Pay still off (`rereading`): the vault may be locked now.
   renderCard();
   rejectBtn.disabled = false;
   if (backBtn) backBtn.disabled = false;
-  await checkUnlockState(() => pending === request);
-  if (pending !== request) return;
+  await checkUnlockState(live);
+  if (superseded()) return;
+  request.rereading = null;
+  if (request.signing) return;
+  // Pay as the card now is (off while the vault is locked), once the
+  // card's latest unlock check is written; a newer one still out sets it
+  // when it answers.
+  if (unlockChecked(request)) updatePayButton();
   // Ended while its unlock state was read (its wait expired): the reason
   // stays, never "Press Pay again" over it (#1599).
   if (request.ended) {
@@ -1545,6 +1650,8 @@ async function rereadCard(request, { reason = 'account' } = {}) {
     showError('The payment options changed: check the one selected, then press Pay again.');
   } else if (reason === 'account') {
     showError('The active account changed. Check the payment, then press Pay again.');
+  } else if (reason === 'tokens') {
+    showError("The wallet's token details changed. Check the payment and its allowance, then press Pay again.");
   }
 }
 

@@ -557,6 +557,122 @@ describe('ChainConfig', () => {
     expect(methods(client).slice(-1)).toEqual(['1:chain.configure']);
   });
 
+  test("the first snapshot waits for this start's built-in chains, and lists them", async () => {
+    // Before the start's list the registry has none of them
+    // (networks/core-builtins.js); the snapshot is built once it has.
+    let read;
+    const list = new Promise((resolve) => (read = resolve));
+    let networks = { 777: registry().getAllNetworks()[777] };
+    const reg = registry({
+      getAllNetworks: () => networks,
+      builtinsReadyFor: jest.fn(() => list),
+    });
+    const client = fakeClient();
+    const config = make(client, { registry: reg });
+    client.start();
+    const serving = config.whenServing();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(methods(client)).toEqual([]);
+    networks = registry().getAllNetworks();
+    read();
+    expect(await serving).toBe(client.current);
+    // Asked for this start, by its generation.
+    expect(reg.builtinsReadyFor).toHaveBeenCalledWith(client.current);
+    expect(client.sent[0][2].chains.map((c) => c.chain_id)).toEqual([1, 100, 777, 8453]);
+  });
+
+  describe('a start without a valid list (freedom-core #784)', () => {
+    const refused = () => Object.assign(new Error('too old'), { code: 'builtins_unsupported' });
+    /** A registry gated on `outcome` for each start: 'ready', 'failed' or a pending promise. */
+    function gated(gates) {
+      return registry({ builtinsReadyFor: jest.fn((gen) => gates(gen)) });
+    }
+    function withChecks(client, reg) {
+      const checks = {
+        sync: jest.fn(),
+        settled: jest.fn(async () => {}),
+        reset: jest.fn(),
+        allows: () => true,
+        check: jest.fn(),
+      };
+      const config = new ChainConfig({ client, sources: sources({ registry: reg }), log: { warn: jest.fn() }, checks });
+      return { config, checks };
+    }
+
+    test('configures nothing, at first or later: no snapshot, no endpoint sync, no availability', async () => {
+      const reg = gated(() => Promise.reject(refused()));
+      const client = fakeClient();
+      const { config, checks } = withChecks(client, reg);
+      client.start();
+      expect(await config.whenServing()).toBeNull();
+      // Refreshes queued after the failure: an RPC key or a setting changed,
+      // a Myotis transition, endpoint checks that joined.
+      await expect(config.configure()).rejects.toMatchObject({ code: 'builtins_unsupported' });
+      await expect(config.availability()).rejects.toMatchObject({ code: 'builtins_unsupported' });
+      expect(await config.whenServing()).toBeNull();
+      expect(methods(client)).toEqual([]);
+      expect(checks.sync).not.toHaveBeenCalled();
+    });
+
+    test('a refresh queued while the read is under way waits for it, then goes with the list', async () => {
+      let read;
+      const pending = new Promise((resolve) => (read = resolve));
+      const reg = gated(() => pending);
+      const client = fakeClient();
+      const config = make(client, { registry: reg });
+      client.start();
+      const refreshed = config.configure();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(methods(client)).toEqual([]);
+      read();
+      await refreshed;
+      expect(methods(client)).toEqual(['1:chain.configure', '1:chain.availability', '1:chain.availability', '1:chain.configure']);
+    });
+
+    test('a refresh queued while the read is under way sends nothing when it fails', async () => {
+      let fail;
+      const pending = new Promise((_resolve, reject) => (fail = reject));
+      pending.catch(() => {});
+      const client = fakeClient();
+      const config = make(client, { registry: gated(() => pending) });
+      client.start();
+      const refreshed = config.configure();
+      fail(refused());
+      await expect(refreshed).rejects.toMatchObject({ code: 'builtins_unsupported' });
+      expect(methods(client)).toEqual([]);
+    });
+
+    test("a restart waits for its own read, whatever the list before: a refresh sends nothing meanwhile", async () => {
+      const reads = new Map();
+      const reg = gated((gen) => {
+        if (!reads.has(gen)) {
+          let resolve;
+          const promise = new Promise((res) => (resolve = res));
+          reads.set(gen, { promise, resolve });
+        }
+        return reads.get(gen).promise;
+      });
+      const client = fakeClient();
+      const config = make(client, { registry: reg });
+      client.start();
+      const first = client.current;
+      const serving = config.whenServing();
+      await new Promise((resolve) => setImmediate(resolve));
+      reads.get(first).resolve();
+      expect(await serving).toBe(first);
+      client.exit();
+      client.start();
+      config.configure().catch(() => {});
+      config.availability().catch(() => {});
+      await new Promise((resolve) => setImmediate(resolve));
+      // Nothing for the new start until its own list is read.
+      expect(methods(client).filter((m) => m.startsWith('2:'))).toEqual([]);
+      reads.get(client.current).resolve();
+      expect(await config.whenServing()).toBe(client.current);
+      expect(methods(client).filter((m) => m.startsWith('2:'))[0]).toBe('2:chain.configure');
+    });
+  });
+
   test('a failed initialization is retried by the next waiter', async () => {
     let fail = true;
     const client = fakeClient((method, params) => {

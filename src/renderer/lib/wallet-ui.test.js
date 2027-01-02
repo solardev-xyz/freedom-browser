@@ -500,3 +500,38 @@ describe("the identity view's status writes", () => {
     expect(ctx.els['sidebar-radicle-id'].textContent).toBe('did:key:newer');
   });
 });
+
+// freedom-core #784: the identity core's built-in list can come after the
+// wallet loaded (its start retried); main then says the network config
+// changed, and the wallet reads its chains, tokens and balances again.
+test('a network config change in main reads the registry and the balances again', async () => {
+  const { init } = await loadWalletUi();
+  const windowListeners = {};
+  window.addEventListener = jest.fn((type, fn) => (windowListeners[type] = fn));
+  await init(identityStatus);
+  const display = stubs['./wallet/balance-display.js'];
+  display.loadChainRegistry.mockClear();
+  windowListeners['settings:updated']({ detail: { theme: 'dark' } });
+  await Promise.resolve();
+  expect(display.loadChainRegistry).not.toHaveBeenCalled();
+  windowListeners['settings:updated']({ detail: { networkConfigUpdated: true } });
+  for (let i = 0; i < 3; i += 1) await Promise.resolve();
+  expect(display.loadChainRegistry).toHaveBeenCalledTimes(1);
+  expect(display.refreshBalances).toHaveBeenLastCalledWith(true);
+});
+
+// Codex on freedom-browser #1663 (A2, A5): a new token snapshot in main drops
+// the balances shown at once, and reads the registry and balances again.
+test('a new token snapshot forgets the balances shown, then reads everything again', async () => {
+  const { init } = await loadWalletUi();
+  const windowListeners = {};
+  window.addEventListener = jest.fn((type, fn) => (windowListeners[type] = fn));
+  await init(identityStatus);
+  const display = stubs['./wallet/balance-display.js'];
+  display.loadChainRegistry.mockClear();
+  windowListeners['tokens:changed']({ detail: { version: 7 } });
+  expect(display.forgetBalances).toHaveBeenCalledTimes(1);
+  for (let i = 0; i < 3; i += 1) await Promise.resolve();
+  expect(display.loadChainRegistry).toHaveBeenCalledTimes(1);
+  expect(display.refreshBalances).toHaveBeenLastCalledWith(true);
+});

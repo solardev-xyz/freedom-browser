@@ -99,7 +99,14 @@ jest.mock('../webrequest-dispatcher', () => ({
 }));
 
 const mockGetToken = jest.fn();
+const mockAssetCurrent = jest.fn(() => true);
 jest.mock('../token-registry', () => ({
+  // Every token a card names is the wallet's now (freedom-core #784; the
+  // check itself: token-registry.test.js, wallet-ipc.test.js).
+  assetCurrent: (...args) => mockAssetCurrent(...args),
+  ASSET_CHANGED: 'ASSET_CHANGED',
+  assetChangedError: (message = 'changed') => Object.assign(new Error(message), { code: 'ASSET_CHANGED' }),
+  ASSET_CHANGED_ERROR: 'changed',
   getToken: (key) => mockGetToken(key),
   getTokenKey: (chainId, addr) => `${chainId}:${addr}`,
   // The wallet's tokens a cap's `assets` names (freedom-core #763).
@@ -125,7 +132,7 @@ const { userPageCustodyVersion } = require('../wallet/agent-tab-custody');
 const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
 const intercept = require('./intercept');
 const { outgoingHeaderForVersion } = require('./intercept');
-const { registerX402Ipc, paymentApprovalRequest } = require('./ipc');
+const { registerX402Ipc, paymentApprovalRequest, paymentApproval } = require('./ipc');
 const { requestWindowId } = require('../windows/request-window');
 const confirmations = require('../wallet/signing-confirmation');
 const grants = require('../core/grants');
@@ -1649,6 +1656,40 @@ describe('x402:get-all-permissions + x402:revoke-permission', () => {
       expect(mockCore.cap(A, 8453, '0xabc')).toMatchObject({ capAmount: '4000' });
     });
 
+    // Codex on freedom-browser #1663, B5: a lower amount names the token
+    // the editor computed its atomic units with; main narrows only while
+    // that is the wallet's token at the cap's own chain and asset. A cap
+    // of 20 lowered to "10" after the token went from 18 decimals to 6
+    // (10^19 units) is refused, with nothing asked of the core, and the
+    // pane reads the caps again.
+    test('a lower amount computed with decimals that changed since is refused, the core not asked', async () => {
+      mockCore.seedCap({ origin: A, chainId: 8453, asset: '0xabc', capAmount: '20000000000000000000' });
+      await loadCaps();
+      const asked = mockCore.calls.length;
+      const token = { chainId: 8453, address: '0xabc', decimals: 18, symbol: 'USDC' };
+      mockAssetCurrent.mockClear();
+      mockAssetCurrent.mockReturnValueOnce(false);
+      expect(
+        await ipcHandlers['x402:update-permission'](fromChrome, { ...EDIT, capAmount: '10000000000000000000', token })
+      ).toEqual({
+        success: false,
+        error: "This token's details changed since the cap was shown, so the cap was not changed. Check it again.",
+        code: 'ASSET_CHANGED',
+      });
+      expect(mockAssetCurrent).toHaveBeenCalledWith(token, { chainId: 8453, contract: '0xabc' });
+      expect(mockCore.calls.slice(asked)).toEqual([]);
+      expect(mockCore.cap(A, 8453, '0xabc')).toMatchObject({ capAmount: '20000000000000000000' });
+      // With the token as it is now: narrowed.
+      expect(await ipcHandlers['x402:update-permission'](fromChrome, { ...EDIT, capAmount: '10000000', token: { ...token, decimals: 6 } })).toEqual({
+        success: true,
+      });
+      expect(mockCore.cap(A, 8453, '0xabc')).toMatchObject({ capAmount: '10000000' });
+      // A shorter window carries no amount: no token is checked.
+      mockAssetCurrent.mockClear();
+      await ipcHandlers['x402:update-permission'](fromChrome, { origin: A, chainId: 8453, asset: '0xabc', windowSeconds: 60 });
+      expect(mockAssetCurrent).not.toHaveBeenCalled();
+    });
+
     test("a token the renderer presents is not spent: it still pays the payment it was minted for", async () => {
       detectOn(42, { id: 7901 });
       const confirmation = await tokenFor(paymentAsShown(42));
@@ -2683,6 +2724,45 @@ describe('the panel asks for a payment as main holds it', () => {
     ]);
     // The allowance the panel showed, written by the core.
     expect(mockCore.cap(ORIGIN, 8453, USDC)).toMatchObject({ capAmount: '5000000' });
+  });
+
+  // freedom-core #784 (Codex on freedom-browser #1663, A4): the card names
+  // the token it computed its figures and the allowance's cap with; the
+  // panel asks only while that is the wallet's token for this entry.
+  test("a card whose token changed: refused with nothing asked, checked against main's entry", async () => {
+    detectOn(42, { id: 8310 });
+    const asset = { chainId: 8453, address: USDC, decimals: 18 };
+    mockAssetCurrent.mockClear();
+    mockAssetCurrent.mockReturnValueOnce(false);
+    expect(() =>
+      paymentApprovalRequest(CHROME, { webContentsId: 42, detectionId: 'req-8310', acceptIndex: 0, grant: { capAmount: '10000000000000000000', windowSeconds: 86400 } }, { asset })
+    ).toThrow(expect.objectContaining({ code: 'ASSET_CHANGED' }));
+    // Judged against the entry main holds: its chain and contract.
+    const [entry] = v2Detected().requirements.accepts;
+    expect(mockAssetCurrent).toHaveBeenCalledWith(asset, { chainId: 8453, contract: entry.asset.toLowerCase() });
+  });
+
+  // Codex on freedom-browser #1663, B1: the same check runs again right
+  // before the prompt, while it is up and right before the mint
+  // (wallet-approvals.js `confirm` calls `assetCheck`), against main's own
+  // entry: a cap of 10 USDC computed with 18 decimals, the token now 6,
+  // mints nothing.
+  test("the card's token is checked again against main's entry: after a change, the check refuses", async () => {
+    detectOn(42, { id: 8311 });
+    const asset = { chainId: 8453, address: USDC, decimals: 18, symbol: 'USDC' };
+    const { request, assetCheck } = paymentApproval(
+      CHROME,
+      { webContentsId: 42, detectionId: 'req-8311', acceptIndex: 0, grant: { capAmount: '10000000000000000000', windowSeconds: 86400 } },
+      { asset }
+    );
+    expect(request).toMatchObject({ detectionId: 'req-8311', grant: { capAmount: '10000000000000000000', windowSeconds: 86400 } });
+    mockAssetCurrent.mockClear();
+    expect(() => assetCheck()).not.toThrow();
+    // The token's decimals change (18 to 6) while the panel is up.
+    mockAssetCurrent.mockReturnValueOnce(false);
+    expect(() => assetCheck()).toThrow(expect.objectContaining({ code: 'ASSET_CHANGED' }));
+    const [entry] = v2Detected().requirements.accepts;
+    expect(mockAssetCurrent).toHaveBeenLastCalledWith(asset, { chainId: 8453, contract: entry.asset.toLowerCase() });
   });
 
   test('a subresource\'s is judged by the awaiting detection\'s tab, not the one named', async () => {

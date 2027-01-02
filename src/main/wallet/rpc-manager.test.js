@@ -24,6 +24,7 @@ const {
   loadMainModule,
 } = require('../../../test/helpers/main-process-test-utils');
 const { simulatedRpcKeysCore } = require('../../../test/helpers/simulated-rpc-keys-core');
+const { CORE_BUILTINS } = require('../../../test/helpers/core-builtins');
 
 const SHARED = path.join(__dirname, '..', '..', 'shared');
 const readShared = (name) => JSON.parse(fs.readFileSync(path.join(SHARED, name), 'utf-8'));
@@ -34,7 +35,8 @@ const KEY = ['rpc', 'key', 'sentinel', process.pid.toString(36)].join('-');
 const keyedProviderIds = Object.entries(readShared('endpoint-sources.json'))
   .filter(([, src]) => src.role === 'rpc' && src.keyed)
   .map(([id]) => id);
-const chainIds = Object.keys(readShared('chains.json'));
+// The built-in chains, the core's (networks/core-builtins.js).
+const chainIds = CORE_BUILTINS.chains.map((chain) => String(chain.chain_id));
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -61,6 +63,7 @@ describe('rpc-manager over the identity core (PRF-6(e))', () => {
     core = simulatedRpcKeysCore({ keyStore });
     onApiKeysChanged = jest.fn(() => require('../networks/network-registry').invalidate());
     ({ mod: rpc } = loadMainModule(require.resolve('./rpc-manager'), {
+      coreBuiltins: true,
       userDataDir,
       extraMocks: {
         [require.resolve('../core/vault-backend')]: () => ({
@@ -960,6 +963,7 @@ describe('RPC API keys stay in main (#1040)', () => {
   async function loadRpcManager() {
     const ipcMain = createIpcMainMock();
     const { mod } = loadMainModule(require.resolve('./rpc-manager'), {
+      coreBuiltins: true,
       ipcMain,
       userDataDir,
       extraMocks: { [require.resolve('../core/vault-backend')]: vaultBackendMock() },
@@ -1012,6 +1016,7 @@ describe('RPC API keys stay in main (#1040)', () => {
     test('every networks read answers without the key', async () => {
       const ipcMain = createIpcMainMock();
       const { mod } = loadMainModule(require.resolve('../networks/network-ipc'), {
+        coreBuiltins: true,
         ipcMain,
         userDataDir,
         extraMocks: {

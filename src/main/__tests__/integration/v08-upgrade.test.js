@@ -52,6 +52,7 @@ const silentLogger = () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn()
 // from one step to the next exactly as it does at startup.
 function loadModule(relModulePath, userDataDir, { isPackaged = true } = {}) {
   return loadMainModule(require.resolve(relModulePath), {
+    coreBuiltins: true,
     app: createAppMock({ isPackaged, userDataDir }),
     extraMocks: {
       [require.resolve('../../logger')]: () => silentLogger(),
